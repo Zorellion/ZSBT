@@ -109,12 +109,21 @@ mod.exclude = {
 
 -- Era wand "Shoot" damage can carry almost any school (shadow/fire/
 -- frost/nature/arcane/holy wands all exist) and a wand is not a spell —
--- the spellbook-derived mask union can't see it, so leaving mod.schools
--- nil would still let the derived fallback veto real wand hits as
--- FOREIGN_SCHOOL. schoolsAny declares: this class can produce any
--- school; foreign suppression falls to the group gate (source
--- ownership) instead of a school whitelist.
-mod.schoolsAny = true
+-- the spellbook-derived mask union can't see it. schoolsAny used to
+-- declare the space fully open, but that left the generic layer
+-- school-blind: co-attacker holy/frost wounds claimed under this class's
+-- feed (observed in a crowded Redridge dungeon pull). The equipped
+-- wand's element IS authoritative (item tooltip → collector._wandSchool),
+-- so the allowed set is book-derived ∪ wand element ∪ physical — a
+-- sid-less wound outside that union is provably foreign.
+function mod.schoolAllowed(schoolMask, helpers)
+	if not (helpers and helpers.safeNumber and helpers.safeNumber(schoolMask)) then
+		return nil
+	end
+	local allowed = ZSBT.ClassDB.BookAndWandSchoolMask()
+	if allowed == nil then return nil end
+	return bit.band(schoolMask, allowed) ~= 0
+end
 
 -- Union of every school an era warlock minion can produce: imp Firebolt
 -- (4), succubus Lash of Pain / felhunter shadow (32), melee (1), 36 for

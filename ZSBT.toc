@@ -8,7 +8,7 @@
 
 ## Author: Zorellion
 
-## Version: 4.0.10-beta
+## Version: 4.1.0
 
 ## SavedVariables: ZSBTDB
 
@@ -171,6 +171,16 @@ Classes\Era\Warrior.lua
 Classes\Era\Hunter.lua
 
 Classes\Era\Priest.lua
+
+Classes\Era\Mage.lua
+
+Classes\Era\Druid.lua
+
+Classes\Era\Paladin.lua
+
+Classes\Era\Rogue.lua
+
+Classes\Era\Shaman.lua
 
 Parser\ZBattleText.lua
 

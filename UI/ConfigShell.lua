@@ -1,7 +1,7 @@
 ------------------------------------------------------------------------
--- Zore's Scrolling Battle Text - ZCT-style config shell
--- Left-sidebar page navigation + focused page content, matching the
--- standalone ZCT config flow while reusing ZSBT's AceConfig options.
+-- Zore's Scrolling Battle Text - Config shell
+-- Left-sidebar page navigation + focused page content, built on ZSBT's
+-- AceConfig options.
 --
 -- Each nav page registers its own options table (ZSBT_pg_<id>) whose
 -- args are extracted from ZSBT.BuildOptionsTable(), then is rendered by
@@ -10,8 +10,7 @@
 -- stays verbatim — this is presentation-only.
 --
 -- This shell IS the UI. "/zsbt" opens it. The classic AceConfigDialog
--- "ZSBT" window and the "/zsbt zctui" alias are DISABLED — see
--- Addon:OpenConfig in Core/Init.lua.
+-- "ZSBT" window is DISABLED — see Addon:OpenConfig in Core/Init.lua.
 ------------------------------------------------------------------------
 
 local ADDON_NAME, ZSBT = ...
@@ -55,7 +54,7 @@ if type(hooksecurefunc) == "function" then
 end
 
 ------------------------------------------------------------------------
--- Nav pages (ZCT flow order). getArgs resolves into BuildOptionsTable()
+-- Nav pages. getArgs resolves into BuildOptionsTable()
 -- output and must return a GROUP table (not bare args): AceConfig only
 -- adds a ScrollFrame for mixed leaf+group content one level below a
 -- tree node, so each page root holds exactly one group child — the

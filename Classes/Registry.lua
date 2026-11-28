@@ -462,6 +462,13 @@ function ClassDB.SchoolAllowed(schoolMask)
 	-- Era wands cover the whole school space — a module can declare
 	-- schoolsAny to say no foreign-school exclusion exists at all.
 	if mod and mod.schoolsAny == true then return true end
+	-- A module hook may answer dynamically (e.g. era warlock augments the
+	-- book-derived set with the equipped wand's element). nil = undecided
+	-- → falls through to the static tables below.
+	if mod and type(mod.schoolAllowed) == "function" then
+		local r = safeHook("schoolAllowed", mod.schoolAllowed, schoolMask, ClassDB.Helpers())
+		if r ~= nil then return r == true end
+	end
 	local modSet = mod and type(mod.schools) == "table" and mod.schools or nil
 	local sb = ZSBT.Spellbook
 	local derived = sb and sb.Masks and sb:Masks() or nil
@@ -848,6 +855,24 @@ function ClassDB.PetSchoolHit(school)
 		return safeHook("petSchoolHit", mod.petSchoolHit, school, ClassDB.Helpers()) == true
 	end
 	return false
+end
+
+-- Shared set builder for era modules whose kits include wand shots:
+-- book-derived masks ∪ the equipped wand's element (item tooltip →
+-- collector._wandSchool) ∪ physical. Returns the union mask, or nil
+-- when there is nothing to judge by (no book data, no wand context).
+function ClassDB.BookAndWandSchoolMask()
+	local allowed = 1
+	local sb = ZSBT.Spellbook
+	local derived = sb and sb.Masks and sb:Masks() or nil
+	if derived then
+		for m in pairs(derived) do allowed = bit.bor(allowed, m) end
+	end
+	local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+	local ws = ec and ec._wandSchool
+	if type(ws) == "number" then allowed = bit.bor(allowed, ws) end
+	if derived == nil and ws == nil then return nil end
+	return allowed
 end
 
 -- Pet-side counterpart to SchoolAllowed: false ONLY when the school is

@@ -499,7 +499,7 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 	end
 
     -- Miss events: display immediately, gated by the dedicated misses
-    -- config (ZCT parity — independent of the damage toggle).
+    -- config (independent of the damage toggle).
     if kind == "miss" then
         if prof.damage and prof.damage.showMisses == false then
             return

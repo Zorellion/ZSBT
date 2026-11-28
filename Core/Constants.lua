@@ -8,7 +8,7 @@ local ADDON_NAME, ZSBT = ...
 ------------------------------------------------------------------------
 -- Version & Identity
 ------------------------------------------------------------------------
-ZSBT.VERSION = "4.0.10-beta"
+ZSBT.VERSION = "4.1.0"
 ZSBT.ADDON_TITLE = "Zore's Scrolling Battle Text"
 ZSBT.ADDON_SHORT = "ZSBT"
 ZSBT.ADDON_AUTHOR = "Zorellion"
@@ -724,7 +724,7 @@ function ZSBT.IsTrainingDummy(unit)
 end
 
 ------------------------------------------------------------------------
--- Miss subtype normalization (ZCT parity). evt.action / missType arrive
+-- Miss subtype normalization. evt.action / missType arrive
 -- as UNIT_COMBAT tokens (DODGE, SPELL_MISS, SWING_DODGED...) or display
 -- words ("Dodge"). Reduce to the canonical subtype used by the
 -- misses.hidden config table; nil = unknown (never hidden — fail open).

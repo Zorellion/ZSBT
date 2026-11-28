@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.1.0
+
+### Added
+- **Era class-module stubs for the remaining five Forever classes** (`Classes/Era/` Mage, Druid, Paladin, Rogue, Shaman) — all nine Forever classes now have a module. Stubs close the generic school gate via a shared `mod.schoolAllowed` hook (`ClassDB.BookAndWandSchoolMask()` = spellbook-derived ∪ wand element ∪ physical), declare Mage wand `Shoot` as ranged, and gate pet schools where a real pet exists (Mage water elemental, Shaman elementals). No dot/channel/exclude data is declared — unverified mechanics stay generic rather than misnamed.
+- **`mod.schoolAllowed` class hook + `ClassDB.BookAndWandSchoolMask()`** — modules can now supply a computed own-school whitelist instead of a static set. Era Warlock and Priest moved off the blanket `schoolsAny` (which opened the gate for *every* school because era wands deal any element): the wand's element is read from the equipped item's tooltip (`collector._wandSchool`), so a holy wand's hits pass while a co-attacker's holy hit dies.
+
+### Fixed
+- **Damage bleed-through on Forever in crowded/grouped content** — foreign wounds from co-attackers were being attributed to the player's outgoing spells (e.g. a paladin's holy hit landing under `Corruption`, a mage's frost under `Bane of Agony`). Root cause: two Forever school-check exemptions, added for the paladin Seal→shadow mislabel anomaly, disabled all magic-vs-magic school verification. Both now apply whenever the foreign-stream detector (`autoContested`) is armed — `castSchoolOk` enforces the full school boundary for pending-cast claims, and the generic `SchoolAllowed` veto runs against the class whitelist. Solo Forever keeps the exemption (no foreign wounds exist there, paladin anomaly stays protected).
+- **UT kill announcer firing for party members' kills on Forever** — on Forever none of the kill-credit events exist as frame events, so every announce flowed through name-keyed inference paths that same-name packs defeat (party kills `Fleshripper #3` while you fought `Fleshripper #1`). In group contexts the name-keyed paths now require GUID-correlated proof: `ct PARTYKILL`/`honor-gain` victims must reverse-resolve to a GUID you hit *and* that died in-window; `witness`/`clear-witnessed`/`clear-witness` defer to the GUID-exact `UNIT_DIED` paths; the `edge-*` paths gained the foreign-blow veto (covers a party member killing your *targeted* mob). `PARTY_KILL`/`PLAYER_PVP_KILLS_CHANGED`/`pvpkill-died` paths are now attacker- or victim-scoped instead of unconditional. Solo/open-world behavior unchanged.
+- **`tn and f() or nil` multi-return truncation** in the UT honor-gain gate — the resolved-GUID branch could never see its second return value, sending resolvable-but-unproven names down the blind-involvement fallback.
+- **Removed all `ZCT`/`ZCombatText` references** — the dead `OpenZCTUI` forwarder, stale constants/probe/config strings, and the legacy combat-log filter cleanup now also strips `ZCombatText`-named filters still present in saved data.
+
+### Diagnostics
+- **`/zsbt uttrace` gained evidence-state fields** — `wmap=` (wound/own-hit GUID maps populated), `dmap=` (died-GUID set populated), `tg=` (target GUID readable) on edge/clear trace lines, so instance runs show at a glance which corroboration substrate Forever actually provides.
+
 ## 4.0.10-beta
 
 Beta build — unreleased work on top of 4.0.10.
@@ -279,8 +294,8 @@ Beta build — unreleased work on top of 4.0.10.
 ## 3.3.8-beta
 
 ### Changed
-- **ZCT combat core transplant:** the combat attribution pipeline is rebuilt on Zore's Combat Text internals (`ZSBT.ZCT`): collector -> combat-log line classification -> incoming/outgoing pairing -> normalized combat events -> bridge into ZSBT's existing display. Animations, fonts, scroll behavior, and formatting are unchanged.
-- **The config shell is now the only UI:** `/zsbt` opens it directly. The classic AceConfig window and the `/zsbt zctui` alias are retired; `OpenConfig` forwards to the shell for stale callers.
+- **Combat core rebuild:** the combat attribution pipeline is rebuilt in-tree: collector -> combat-log line classification -> incoming/outgoing pairing -> normalized combat events -> bridge into ZSBT's existing display. Animations, fonts, scroll behavior, and formatting are unchanged.
+- **The config shell is now the only UI:** `/zsbt` opens it directly. The classic AceConfig window is retired; `OpenConfig` forwards to the shell for stale callers.
 - **Class-driven attribution modules:** per-class modules now declare hooks (pet schools, cast budgets, guardian windows, auto-attack vetoes, DoTs, channels). Warlock is the reference implementation; Hunter is fully implemented (pet melee vs auto-shot split, Kill Command, Dark Ranger guardian naming incl. Shadow Thrash); other classes fall back to safe generic attribution.
 
 ### Added
@@ -356,7 +371,7 @@ Beta build — unreleased work on top of 4.0.10.
 ## 3.3.3
 
 ### Fixed
-- Cleans up combat-log filters left behind by newer builds. ZSBT 3.4-3.6 and 4.x installed a "ZSBT" filter, and the embedded ZCT a "ZCT" filter, into `Blizzard_CombatLog_Filters` and made it active, which restricted the combat log to self and pet lines. On login this version removes both and resets the active filter if it pointed at one of them. The "ZCT" filter is left alone while the standalone ZCT addon is loaded.
+- Cleans up combat-log filters left behind by older builds. ZSBT 3.4-3.6 and 4.x installed a "ZSBT" filter (and the retired embedded combat framework "ZCT"/"ZCombatText" filters) into `Blizzard_CombatLog_Filters` and made it active, which restricted the combat log to self and pet lines. On login this version removes them and resets the active filter if it pointed at one of them.
 
 ## 3.3.2
 
@@ -368,7 +383,7 @@ Beta build — unreleased work on top of 4.0.10.
 ## 3.3.1
 
 ### Changed
-- Rolled back to the 3.3 codebase. The embedded ZCT combat framework introduced after 3.3 (releases 4.0.0 through 4.1.3) has been removed from the main line pending further testing. No other changes from 3.3.
+- Rolled back to the 3.3 codebase. The embedded combat framework introduced after 3.3 (releases 4.0.0 through 4.1.3) has been removed from the main line pending further testing. No other changes from 3.3.
 
 ## 3.3
 

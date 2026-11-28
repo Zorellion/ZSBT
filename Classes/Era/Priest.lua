@@ -27,8 +27,17 @@ mod.bookScopedKnowledge = true
 
 -- Camelot re-schools freely (warrior's Thunder Clap is physical there)
 -- and wand shots carry the equipped wand's element, which no book mask
--- can describe — same reasoning as warlock/warrior.
-mod.schoolsAny = true
+-- can describe — same reasoning as warlock/warrior. The wand's element
+-- IS authoritative (item tooltip → collector._wandSchool), so instead of
+-- schoolsAny the allowed set is book-derived ∪ wand element ∪ physical.
+function mod.schoolAllowed(schoolMask, helpers)
+	if not (helpers and helpers.safeNumber and helpers.safeNumber(schoolMask)) then
+		return nil
+	end
+	local allowed = ZSBT.ClassDB.BookAndWandSchoolMask()
+	if allowed == nil then return nil end
+	return bit.band(schoolMask, allowed) ~= 0
+end
 
 -- Wand Shoot is the priest's ranged auto. The wounds carry the wand's
 -- element and produce ranged lines, so PreferRangedLine +

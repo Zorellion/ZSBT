@@ -2860,22 +2860,94 @@ function Core:InitKillAnnouncer()
 		return (wAt - lAt) > 0.05 and (deadAt - wAt) <= 1.5 and (deadAt - wAt) >= -0.10
 	end
 
+	-- In a group, name-keyed evidence is ambiguous: packs share names, and
+	-- a party member's kill on a same-named mob can corroborate a death
+	-- that isn't ours. GUID-keyed proof only there — `_utDiedGuids` says
+	-- WHICH unit died, `_ownAtByGuid` says we hit it.
+	local function utInGroup()
+		return IsInGroup and IsInGroup() == true
+	end
+
+	-- Resolve a victim NAME to a dead GUID we own-hit: the same GUID must
+	-- be in _utTargetNames (name seen), _ownAtByGuid fresh (we hit it),
+	-- and _utDiedGuids recent (it actually died). Returns the guid, or
+	-- true (name resolved but unproven), or nil (unresolvable).
+	local function utNameToProvenDeadGuid(name, tNow)
+		local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+		local resolved = nil
+		if Core._utTargetNames then
+			for g, rec in pairs(Core._utTargetNames) do
+				if type(rec) == "table" and rec.n == name then
+					resolved = resolved or g
+					local ownV = ec and ec._ownAtByGuid and ec._ownAtByGuid[g]
+					local hit = type(ownV) == "number" and (tNow - ownV) <= 3
+					if hit then
+						local dAt = Core._utDiedGuids and Core._utDiedGuids[g]
+						if type(dAt) == "number" and (tNow - dAt) <= 1.5 and (tNow - dAt) >= -1.0 then
+							return g
+						end
+					end
+				end
+			end
+		end
+		return nil, resolved
+	end
+
 	self._killAnnouncerFrame:SetScript("OnEvent", function(_, event, msg, ...)
 		if not Core:IsMasterEnabled() then return end
 		local dl = (Addon and Addon.GetDebugLevel and Addon:GetDebugLevel("notifications"))
 			or (ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.diagnostics and (ZSBT.db.profile.diagnostics.debugLevel or 0) or 0)
 		if event == "PARTY_KILL" then
-			-- attackerGUID, targetGUID — direct kill credit. Resolve the victim
-			-- name against stamped GUIDs; announce regardless (party kills count).
+			-- attackerGUID, targetGUID. PARTY_KILL fires for party members'
+			-- kills too, not just ours — scope before announcing.
 			local attackerG, victimG = msg, select(1, ...)
 			local aSafe = (type(attackerG) == "string" and (not ZSBT.IsSafeString or ZSBT.IsSafeString(attackerG))) and attackerG or nil
 			local vSafe = (type(victimG) == "string" and (not ZSBT.IsSafeString or ZSBT.IsSafeString(victimG))) and victimG or nil
+			local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+			local tK = GetTime and GetTime() or 0
+			-- Readable attacker must be us or our pet; a readable foreign
+			-- attacker is conclusive. Unreadable attacker falls to evidence:
+			-- a recent own hit on THIS victim, else involvement when there is
+			-- no GUID data to disprove it (victim GUIDs are secret in
+			-- instances, leaving recency the only check).
+			local ours = nil
+			if aSafe then
+				local mine, any = false, false
+				for _, tok in ipairs({ "player", "pet" }) do
+					local okG, g = pcall(UnitGUID, tok)
+					if okG and ZSBT.IsSafeString and ZSBT.IsSafeString(g) then
+						any = true
+						if g == aSafe then mine = true end
+					end
+				end
+				if any then ours = mine end
+			end
+			local ownV = (vSafe and ec and ec._ownAtByGuid) and ec._ownAtByGuid[vSafe] or nil
+			local hitVictim = type(ownV) == "number" and (tK - ownV) <= 3
+			local lastAt = ec and ec._lastOutgoingCombatAt
+			local involved = type(lastAt) == "number" and (tK - lastAt) <= 2.5
+			local hasGuidData = ec and ec._ownAtByGuid and next(ec._ownAtByGuid) ~= nil
+			local skip = false
+			if ours == false then skip = true
+			elseif ours ~= true then
+				if hitVictim or involved then
+					if vSafe and hasGuidData and not hitVictim then skip = true end
+				else skip = true end
+			end
+			if skip then
+				if Core._utTrace or dl >= 4 then
+					SafePrint("|cFF00CC66[UT]|r partykill-notmine attacker=" .. dbgSafe(aSafe)
+						.. " victim=" .. dbgSafe(vSafe) .. " hitV=" .. tostring(hitVictim)
+						.. " gdata=" .. tostring(hasGuidData == true))
+				end
+				Core._utKillCreditSeen = true
+				return
+			end
 			local tn = nil
 			if vSafe then
 				local rec = Core._utTargetNames and Core._utTargetNames[vSafe]
 				if rec and type(rec.n) == "string" and rec.n ~= "" then tn = rec.n end
 				if not tn and Core._utLastTargetGUID == vSafe then tn = Core._utLastTargetName end
-				local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
 				if not tn and ec and ec._lastOutgoingCombatTargetGUID == vSafe then
 					tn = ec._lastOutgoingCombatTargetName
 				end
@@ -2929,13 +3001,25 @@ function Core:InitKillAnnouncer()
 				end
 				if cAt then
 					-- Pairing alone is too loose: HK credits arrive raid-wide and
-					-- any nearby death can claim one. Require a recent own
-					-- outgoing hit — a kill you never touched is an assist or a
-					-- remote credit, not your announce.
+					-- any nearby death can claim one. Victim scope first: a
+					-- recent own hit on THIS dead GUID (_ownAtByGuid) is the
+					-- strongest evidence we can get under restriction. When
+					-- GUID stamps exist but this victim isn't one (we hit
+					-- other units — a party member's kill near us), suppress.
+					-- With no GUID data at all, fall back to the involvement
+					-- gate — a recent own hit on anything — and the
+					-- foreign-blow veto when the data exists.
 					local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
-					local ownAt = ec and ec._lastOutgoingCombatAt
-					local ownAge = ownAt and (tD - ownAt) or nil
-					if ownAge and ownAge <= 2.5 then
+					local ownV = ec and ec._ownAtByGuid and ec._ownAtByGuid[gSafe]
+					local hitVictim = type(ownV) == "number" and (tD - ownV) <= 3
+					local lastAt = ec and ec._lastOutgoingCombatAt
+					local ownAge = lastAt and (tD - lastAt) or nil
+					local involved = ownAge ~= nil and ownAge <= 2.5
+					local hasGuidData = ec and ec._ownAtByGuid and next(ec._ownAtByGuid) ~= nil
+					local foreign = foreignBlowNear(gSafe, tD)
+					local announce = not foreign
+						and (hitVictim or (involved and not hasGuidData))
+					if announce then
 						local tn = nil
 						local rec = Core._utTargetNames and Core._utTargetNames[gSafe]
 						if rec and type(rec.n) == "string" and rec.n ~= "" then tn = rec.n end
@@ -2948,12 +3032,16 @@ function Core:InitKillAnnouncer()
 						end
 						if Core._utTrace or dl >= 4 then
 							SafePrint("|cFF00CC66[UT]|r pvpkill-died guid=" .. dbgSafe(gSafe)
-								.. " tn=" .. dbgSafe(tn) .. " ownAge=" .. dbgSafe(ownAge)
+								.. " tn=" .. dbgSafe(tn) .. " hitV=" .. tostring(hitVictim)
+								.. " ownAge=" .. dbgSafe(ownAge)
 								.. " pend=" .. tostring(credits and #credits or 0))
 						end
 						FireUT(tn or "Target", "pvpkill", gSafe)
 					elseif Core._utTrace or dl >= 4 then
 						SafePrint("|cFF00CC66[UT]|r pvpkill-nofight guid=" .. dbgSafe(gSafe)
+							.. " hitV=" .. tostring(hitVictim)
+							.. " gdata=" .. tostring(hasGuidData == true)
+							.. " foreign=" .. tostring(foreign == true)
 							.. " ownAge=" .. dbgSafe(ownAge))
 					end
 					return
@@ -3078,10 +3166,27 @@ function Core:InitKillAnnouncer()
 			if not tn or tn == "" then
 				tn = (ZSBT.IsSafeString and ZSBT.IsSafeString(Core._utLastTargetName) and Core._utLastTargetName ~= "") and Core._utLastTargetName or nil
 			end
+			-- The ct party-kill type fires for party members' kills too (it is
+			-- the FCT feed, not own-kill credit). Scope like honor-gain: the
+			-- named victim must resolve to a dead GUID we own-hit. In a group
+			-- there is no involvement fallback — every pull feeds party kills
+			-- and "we were fighting" is always true.
+			local tC = GetTime and GetTime() or 0
+			local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+			local pGuid, rGuid
+			if tn then pGuid, rGuid = utNameToProvenDeadGuid(tn, tC) end
+			local hitVictim = pGuid ~= nil
+			local guid = pGuid or rGuid
+			local lastAt = ec and ec._lastOutgoingCombatAt
+			local involved = type(lastAt) == "number" and (tC - lastAt) <= 2.5
+			local ok = hitVictim or (involved and not guid and not utInGroup())
 			if dl >= 4 then
-				SafePrint("|cFF00CC66[UT]|r ct PARTYKILL tn=" .. dbgSafe(tn or nil))
+				SafePrint("|cFF00CC66[UT]|r ct PARTYKILL tn=" .. dbgSafe(tn or nil)
+					.. " hitV=" .. tostring(hitVictim) .. " fire=" .. tostring(ok))
 			end
-			FireUT(tn or "Target", "ct")
+			if ok then
+				FireUT(tn or "Target", "ct")
+			end
 			return
 		end
 		if event == "PLAYER_KILLING_BLOW" then
@@ -3166,12 +3271,18 @@ function Core:InitKillAnnouncer()
 			local okAC, inC = pcall(function() return _secAffectingCombat() == true end)
 			local inCombat = okAC and inC == true
 			if dl >= 4 then
+				local wN = (ec and ec._woundAtByGuid and next(ec._woundAtByGuid) ~= nil) and "Y" or "n"
+				local oN = (ec and ec._ownAtByGuid and next(ec._ownAtByGuid) ~= nil) and "Y" or "n"
+				local dN = (Core._utDiedGuids and next(Core._utDiedGuids) ~= nil) and "Y" or "n"
 				SafePrint("|cFF00CC66[UT]|r targetclear lastDead=" .. dbgSafe(Core._utLastTargetDead)
 					.. " lastSeenAge=" .. dbgSafe(lastSeenAge)
 					.. " outAge=" .. dbgSafe(outAge)
 					.. " nameMatch=" .. dbgSafe(nameMatch)
 					.. " identityOK=" .. dbgSafe(identityOK)
-					.. " combat=" .. dbgSafe(inCombat))
+					.. " combat=" .. dbgSafe(inCombat)
+					.. " tg=" .. dbgSafe(Core._utLastTargetGUID)
+					.. " wmap=" .. wN .. "/" .. oN
+					.. " dmap=" .. dN)
 			end
 			-- Kill-vs-switch proof: on clients where the target clears instantly
 			-- on death (Camelot), a clear can only be a kill if a death witness
@@ -3204,6 +3315,23 @@ function Core:InitKillAnnouncer()
 						and foreignBlowNear(Core._utLastTargetGUID, tNow) then
 						if Core._utTrace or dl >= 4 then
 							SafePrint("|cFF00CC66[UT]|r clear-dead-veto guid=" .. dbgSafe(Core._utLastTargetGUID))
+						end
+					elseif witnessed and utInGroup() and Core._utLastTargetDead ~= true then
+						-- Group + name-only witness: a party member's kill on
+						-- a same-named packmate writes an identical "X dies"
+						-- line — the witness alone can't prove OUR target
+						-- died. Arm a candidate and wait on the GUID-exact
+						-- unitdied-cand confirmation instead.
+						if type(tn) == "string" and tn ~= "" then
+							Core._utClearCands = Core._utClearCands or {}
+							Core._utClearCands[tn] = { guid = Core._utLastTargetGUID, at = tNow }
+						end
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r clear-wit-ambg tn=" .. dbgSafe(tn))
+						end
+					elseif witnessed and foreignBlowNear(Core._utLastTargetGUID, witnessAt or tNow) then
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r clear-wit-veto guid=" .. dbgSafe(Core._utLastTargetGUID))
 						end
 					else
 						FireUT(tn, witnessed and "clear-witness" or "clear-dead")
@@ -3293,10 +3421,14 @@ local okDead, isDead = pcall(_secTargetDead)
 				local tnSafe = (ZSBT.IsSafeString and ZSBT.IsSafeString(tn))
 				local lastSafe = (ZSBT.IsSafeString and ZSBT.IsSafeString(lastName))
 				if dl >= 4 then
+					local wN = (ec and ec._woundAtByGuid and next(ec._woundAtByGuid) ~= nil) and "Y" or "n"
+					local oN = (ec and ec._ownAtByGuid and next(ec._ownAtByGuid) ~= nil) and "Y" or "n"
 					SafePrint(L["|cFF00CC66[UT]|r killcheck deadEdge=true"]
 						.. " age=" .. dbgSafe(age)
 						.. " tn=" .. dbgSafe(tnSafe and tn or nil)
-						.. " last=" .. dbgSafe(lastSafe and lastName or nil))
+						.. " last=" .. dbgSafe(lastSafe and lastName or nil)
+						.. " tg=" .. dbgSafe(Core._utLastTargetGUID)
+						.. " wmap=" .. wN .. "/" .. oN)
 				end
 
 				-- Attribution:
@@ -3308,7 +3440,15 @@ local okDead, isDead = pcall(_secTargetDead)
 					local lastGuid = ec and ec._lastOutgoingCombatTargetGUID
 					local tguid = Core._utLastTargetGUID
 					local guidCmp = (tguid ~= nil and lastGuid ~= nil)
-					if guidCmp and tguid == lastGuid then
+					-- A targeted mob killed by a party member edges dead the
+					-- same way — veto when a foreign blow on it is newer than
+					-- our last own hit (readable GUID required).
+					local vetoed = tguid ~= nil and foreignBlowNear(tguid, tNow)
+					if vetoed then
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r edge-veto guid=" .. dbgSafe(tguid))
+						end
+					elseif guidCmp and tguid == lastGuid then
 						FireUT(tnSafe and tn or "Target", "edge-guid")
 					elseif not guidCmp and tnSafe and tn ~= "" and lastSafe and tn == lastName then
 						FireUT(tn, "edge-name")
@@ -3334,10 +3474,26 @@ local okDead, isDead = pcall(_secTargetDead)
 			if type(victim) == "string" and victim ~= "" then
 				Core._utDeathWitness = Core._utDeathWitness or {}
 				Core._utDeathWitness[victim] = tH
+				-- Named honor lines fire for every credited HK — assists on
+				-- party members' kills included. Scope: the named victim must
+				-- resolve to a GUID we own-hit that actually died in-window
+				-- (utNameToProvenDeadGuid); an unresolvable name falls back
+				-- to involvement — the same hole the credit pairing carries.
+				local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+				local pGuid, rGuid = utNameToProvenDeadGuid(victim, tH)
+				local hitVictim = pGuid ~= nil
+				local guid = pGuid or rGuid
+				local lastAt = ec and ec._lastOutgoingCombatAt
+				local involved = type(lastAt) == "number" and (tH - lastAt) <= 2.5
+				local ok = hitVictim or (involved and not guid and not utInGroup())
 				if Core._utTrace or dl >= 4 then
-					SafePrint("|cFF00CC66[UT]|r honor-gain victim=" .. dbgSafe(victim))
+					SafePrint("|cFF00CC66[UT]|r honor-gain victim=" .. dbgSafe(victim)
+						.. " hitV=" .. tostring(hitVictim)
+						.. " g=" .. dbgSafe(guid) .. " fire=" .. tostring(ok))
 				end
-				FireUT(victim, "honor-gain")
+				if ok then
+					FireUT(victim, "honor-gain")
+				end
 			else
 				Core._utHonorCreditAt = tH
 				if Core._utTrace or dl >= 4 then
@@ -3377,23 +3533,49 @@ local okDead, isDead = pcall(_secTargetDead)
 				end
 				local cand = Core._utClearCands and Core._utClearCands[wtn]
 				if cand and cand.at and (tW - cand.at) <= 1.5 then
-					Core._utClearCands[wtn] = nil
-					Core._utDeathWitness[wtn] = nil
-					FireUT(wtn, "clear-witnessed")
-					return
+					if utInGroup() then
+						-- Name-keyed confirm is ambiguous in a group — a
+						-- party member's kill on a same-named packmate writes
+						-- the same line. Leave the cand pending; the
+						-- GUID-exact unitdied-cand path confirms instead.
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r clear-wit-ambg tn=" .. dbgSafe(wtn))
+						end
+					else
+						Core._utClearCands[wtn] = nil
+						Core._utDeathWitness[wtn] = nil
+						FireUT(wtn, "clear-witnessed")
+						return
+					end
 				end
 				-- No pending clear: the victim may have died untargeted (e.g. a
 				-- dot finishing it while on another mob — no clear event ever
 				-- fires for it). If the witness names our last outgoing victim
-				-- and the hit was recent, the witness alone is the proof.
+				-- and the hit was recent, the witness alone is the proof. In a
+				-- group the name match isn't enough — same-named packs write
+				-- identical lines — so OUR last victim's GUID must be the one
+				-- that died.
 				local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
 				local lName = ec and ec._lastOutgoingCombatTargetName
 				local lAt = ec and ec._lastOutgoingCombatAt
 				local lAge = lAt and (tW - lAt) or nil
 				if ZSBT.IsSafeString and ZSBT.IsSafeString(lName) and lName == wtn
 					and lAge and lAge <= 3.0 then
-					Core._utDeathWitness[wtn] = nil
-					FireUT(wtn, "witness")
+					if utInGroup() then
+						local lG = ec._lastOutgoingCombatTargetGUID
+						local dAt = lG and Core._utDiedGuids and Core._utDiedGuids[lG]
+						if type(dAt) == "number" and (tW - dAt) <= 1.5
+							and (tW - dAt) >= -0.5 and not foreignBlowNear(lG, dAt) then
+							Core._utDeathWitness[wtn] = nil
+							FireUT(wtn, "witness")
+						elseif Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r witness-ambg tn=" .. dbgSafe(wtn)
+								.. " lG=" .. dbgSafe(lG))
+						end
+					else
+						Core._utDeathWitness[wtn] = nil
+						FireUT(wtn, "witness")
+					end
 					return
 				end
 			end

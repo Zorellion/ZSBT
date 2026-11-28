@@ -483,13 +483,13 @@ function Addon:OnInitialize()
 	migrateAuraCategories_v1()
 
 	-- Legacy combat-log filters: ZSBT 3.4-3.6 and 4.x installed a "ZSBT"
-	-- filter (and the embedded ZCT a "ZCT" filter) into
-	-- Blizzard_CombatLog_Filters and made it the active one, which silently
-	-- restricts the whole combat log to self+pet lines. This version creates
-	-- neither, so strip them for users coming back from a newer build. The
-	-- "ZCT" filter is left alone while the standalone ZCT addon is loaded.
+	-- filter into Blizzard_CombatLog_Filters and made it the active one,
+	-- which silently restricts the whole combat log to self+pet lines.
+	-- "ZCT"/"ZCombatText" filters left behind by the retired embedded
+	-- combat framework are dead too — nothing writes them now, so strip
+	-- them all for users coming back from an older build.
 	-- Idempotent and cheap, so it runs on every login.
-	function ZSBT.RemoveLegacyCombatLogFilters(includeZCT)
+	function ZSBT.RemoveLegacyCombatLogFilters()
 		local saved = _G.Blizzard_CombatLog_Filters
 		if type(saved) ~= "table" or type(saved.filters) ~= "table" then return 0 end
 		local filters = saved.filters
@@ -498,7 +498,7 @@ function Addon:OnInitialize()
 		for i = #filters, 1, -1 do
 			local f = filters[i]
 			local name = type(f) == "table" and f.name or nil
-			if name == "ZSBT" or (includeZCT and name == "ZCT") then
+			if name == "ZSBT" or name == "ZCT" or name == "ZCombatText" then
 				table.remove(filters, i)
 				removed = removed + 1
 				if cur == i then
@@ -514,15 +514,13 @@ function Addon:OnInitialize()
 		return removed
 	end
 
-	pcall(ZSBT.RemoveLegacyCombatLogFilters, false)
+	pcall(ZSBT.RemoveLegacyCombatLogFilters)
 	do
 		local cleanupFrame = (ZSBT.Perf and ZSBT.Perf.frame or CreateFrame)("INIT.clean")
 		cleanupFrame:RegisterEvent("PLAYER_LOGIN")
 		cleanupFrame:SetScript("OnEvent", function(frame)
 			frame:UnregisterEvent("PLAYER_LOGIN")
-			local zctLoaded = C_AddOns and C_AddOns.IsAddOnLoaded
-				and C_AddOns.IsAddOnLoaded("ZCT")
-			pcall(ZSBT.RemoveLegacyCombatLogFilters, not zctLoaded)
+			pcall(ZSBT.RemoveLegacyCombatLogFilters)
 		end)
 	end
 
@@ -2522,8 +2520,7 @@ function Addon:HandleSlashCommand(input)
 
 	if not cmd or cmd == "" then
 		-- /zsbt opens the config shell. Period. The classic AceConfig UI
-		-- and the "zctui" alias are DISABLED (see OpenConfig below) —
-		-- do not re-add routes to them.
+		-- is DISABLED (see OpenConfig below) — do not re-add a route to it.
 		if ZSBT.ConfigShell then
 			ZSBT.ConfigShell:Toggle()
 		else
@@ -2807,14 +2804,6 @@ end
 -- old options-tree rebuild/AceConfigDialog:Open("ZSBT") code has been
 -- removed on purpose.
 function Addon:OpenConfig()
-	if ZSBT.ConfigShell then
-		ZSBT.ConfigShell:Open()
-	end
-end
-
--- DISABLED: legacy alias from the side-by-side period. Kept as a
--- forwarder so old references don't break; do not extend or edit.
-function Addon:OpenZCTUI()
 	if ZSBT.ConfigShell then
 		ZSBT.ConfigShell:Open()
 	end

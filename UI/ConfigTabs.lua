@@ -2059,7 +2059,7 @@ end
 
 ------------------------------------------------------------------------
 -- TAB: RESOURCES
--- Resource counters + tracker (ZCT flow).
+-- Resource counters + tracker.
 ------------------------------------------------------------------------
 function ZSBT.BuildTab_Resources()
 		-- Throttled registry notify for the Resource Tracker setters: range/color
@@ -6166,8 +6166,8 @@ local COMBAT_BUCKET_KEYS = {
 	},
 }
 
--- Canonical option order inside each Combat Text bucket (ZCT editor
--- flow): enable -> scroll area -> display toggles -> threshold ->
+-- Canonical option order inside each Combat Text bucket:
+-- enable -> scroll area -> display toggles -> threshold ->
 -- colors -> misc. Applied at bucket build time; unmapped args keep
 -- their harvested order and sort after the ranked ones.
 ZSBT._BUCKET_ORDER = {
@@ -6444,7 +6444,7 @@ end
 ZSBT._BucketGroup = ZSBT._CritBucketGroup
 
 ------------------------------------------------------------------------
--- Misses buckets (ZCT parity): the harvested "Show Misses / Avoids"
+-- Misses buckets: the harvested "Show Misses / Avoids"
 -- toggle plus dedicated scroll-area, color, and per-subtype hide args
 -- bound to profile.<dir>.misses. Shell-only — never enters legacy UI.
 ------------------------------------------------------------------------

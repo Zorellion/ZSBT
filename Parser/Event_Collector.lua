@@ -88,6 +88,7 @@ local castSchoolOk -- fwd decl; real def below
 local auraSpellName -- fwd decl; pet-evidence veto calls it before the real def below
 local consumeBestPendingCast -- fwd decl; emit() calls it before the real def below
 local miwClaim -- fwd decl; emit() calls it before the real def below
+local autoContested -- fwd decl; Forever school vetoes read it before the real def below
 local claimSignature -- fwd decl; emit() calls it before the real def below
 local sigBaseForTrigger -- fwd decl; same reason
 local sigEmpowerForTrigger -- fwd decl; same reason
@@ -313,6 +314,26 @@ castSchoolOk = function(self, spellId, school)
 			local learned = self._learnedSpellSchool and self._learnedSpellSchool[spellId]
 			if learned ~= nil then return spellSchoolFits(learned, school) end
 		end
+		-- Contested horizon: while the foreign-attacker detector is armed a
+		-- wound whose school can't be this cast's is foreign damage on a
+		-- shared target (observed: Corruption/Bane of Agony claiming holy
+		-- and frost wounds in a crowded Redridge) — extend the
+		-- declared/learned veto past the phys boundary. Uncontested keeps
+		-- the anomaly exemption: solo has no foreign wounds to veto.
+		if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)
+			and autoContested and autoContested(self, now(), false) then
+			local facts = SpellFacts(spellId)
+			if facts and facts.damages == false then return false end
+			if facts and type(facts.school) == "number" then
+				return spellSchoolFits(facts.school, school)
+			end
+			if ZSBT.ClassDB and ZSBT.ClassDB.DeclaredSchoolFits then
+				local fits = ZSBT.ClassDB.DeclaredSchoolFits(spellId, school)
+				if fits ~= nil then return fits end
+			end
+			local learned = self._learnedSpellSchool and self._learnedSpellSchool[spellId]
+			if learned ~= nil then return spellSchoolFits(learned, school) end
+		end
 		return true
 	end
 	local facts = SpellFacts(spellId)
@@ -521,13 +542,19 @@ local function emit(eventType, payload)
 		-- target). Kill it here so it can neither emit nor queue for a
 		-- palette line. Autos are exempt (school-1 by definition) and an
 		-- unverifiable mask passes — the veto needs certainty, not hunches.
-		-- Forever is exempt: UNIT_COMBAT reports bogus schools there
-		-- (paladin Seal/Judgement hits arrive as school-32), so the mask
-		-- cannot prove foreignness — line pairing stays the real gate.
+		-- Forever is exempt while uncontested: UNIT_COMBAT can report
+		-- bogus schools there (paladin Seal/Judgement hits arrive as
+		-- school-32), so a lone mismatched mask can't prove foreignness.
+		-- When the contested detector is armed a foreign stream is
+		-- active and the mask CAN prove it (warlock kit can't produce
+		-- holy/nature/frost) — the veto applies exactly where the bleed
+		-- lives.
 		if payload.spellId == nil and payload.petSpellId == nil
 			and payload._petRoute ~= true and payload.isAuto ~= true
-			and not (ZSBT.ClassDB and ZSBT.ClassDB.IsForever
-				and ZSBT.ClassDB.IsForever())
+			and (not (ZSBT.ClassDB and ZSBT.ClassDB.IsForever
+					and ZSBT.ClassDB.IsForever())
+				or (autoContested and autoContested(Collector,
+					payload.timestamp or now(), false)))
 			and ZSBT.ClassDB and ZSBT.ClassDB.SchoolAllowed
 			and not ZSBT.ClassDB.SchoolAllowed(payload.schoolMask) then
 			-- Whitelists can't predeclare proc/trinket/hero-talent schools
@@ -4810,9 +4837,9 @@ function Collector:handleCombatTextUpdate(arg1)
 				ctOK = true
 			end
 			if not ctOK then
-				local zCt = ZSBT.ZBattleText
-				if zCt and zCt.FileLog and ZSBT._ucDropTrace == true then
-					zCt:FileLog("CTDROPPED t=%.3f why=no_victim_evidence", tNow)
+				local zbt = ZSBT.ZBattleText
+				if zbt and zbt.FileLog and ZSBT._ucDropTrace == true then
+					zbt:FileLog("CTDROPPED t=%.3f why=no_victim_evidence", tNow)
 				end
 				return
 			end

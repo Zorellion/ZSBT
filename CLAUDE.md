@@ -8,9 +8,9 @@ You are an expert World of Warcraft addon developer specializing in the modern R
 - **Secure Frames**: Ensure all UI frame rendering adheres to modern anchoring and secure frame templates. Do not trigger interface taints during combat lockdown.
 - **Spellbook is the source of truth for spell DATA; research is required for MECHANICS**: `ZSBT.Spellbook`/`/zsbt sb` has live ids, names, school masks, tooltip durations/intervals — always prefer it over hardcoded values. But the book cannot express mechanics: buffs-with-duration parse as "dot" (it flagged Stormkeeper and Ascendance as dots — both wrong), and applicator chains (Voltaic Blaze/Ascendance *apply* Flame Shock), summons (Stormkeeper's elemental), and replace semantics are invisible to it. Verify those relationships against current sources (Wowhead/Icy Veins). Audit wounds are ground truth for what the client actually reports (e.g., composite school-12 ticks vs the tooltip's pure-nature school).
 
-## Combat core restructure (verified in-game; transplant framing superseded — the pipeline was rebuilt inside ZSBT directly, ZCT was not kept as a separate transplant)
+## Combat core restructure (verified in-game — the pipeline was rebuilt inside ZSBT directly)
 
-The combat attribution/display-detection core was rebuilt inside ZSBT on a ZCT-inspired, correctness-first model. There is no separate `ZCT/` tree or `ZSBT.ZCT` namespace — the pipeline lives in the `Parser/` and `Core/` files below.
+The combat attribution/display-detection core was rebuilt inside ZSBT on a correctness-first model. The pipeline lives in the `Parser/` and `Core/` files below.
 
 Pipeline: `Parser/Event_Collector.lua` (whitelisted events — `UNIT_COMBAT`, `UNIT_SPELLCAST_SUCCEEDED`, `UNIT_HEALTH`, `COMBAT_TEXT_UPDATE`, `PLAYER_SWING` where supported, `CHAT_MSG_*` self-damage) → pairing/attribution (pending-cast records, `_castToken` merge bucket, pet claims, DoT/HoT records) → `emit()` → **`Parser/ZBattleText.lua` ownership veto** → `PulseEngine` sink queue → `Parser.Outgoing`/`Incoming` → `Core/Outgoing_Probe.lua`/`Incoming_Probe.lua` → ZSBT display.
 
@@ -19,6 +19,10 @@ Pipeline: `Parser/Event_Collector.lua` (whitelisted events — `UNIT_COMBAT`, `U
 Secret amounts ride `EventCollector._rawPipe` (`rawPipeId`) untouched; `ZSBT.RoundDisplayValue`/`ResolveDisplayAmount`/`FormatDisplayAmount` in `Core/Constants.lua` are the only display-safe paths — never arithmetic, compare, or tostring a possibly-secret value.
 
 Strictness is context-tiered (`Core:OutgoingStrictnessTier` + `IsAutoRestrictActive`), relaxed by profile toggles `requireProof`, `showUnprovenInGroups`, `pvpRelaxed`; the old Dungeon/Raid/PvP/Open-World tuning UI was removed (saved keys dormant).
+
+**Forever wound schools**: `UNIT_COMBAT` school masks can misreport there (paladin Seal/Judgement arriving as school-32 was the observed anomaly), so both school vetoes are **uncontested-scoped** on Forever — `castSchoolOk` only enforces the phys boundary solo, and the generic `SchoolAllowed` defer only arms when `autoContested` is active. Once a foreign-attacker stream is detected, both run fully: impossible-school wounds (e.g. a warlock claiming holy/frost hits from co-attackers — confirmed bleed in crowded zones) die or defer-die. Solo Forever keeps the anomaly exemption since no foreign wounds exist to fix.
+
+**Wand-aware school sets** (Era modules): `mod.schoolsAny = true` was removed from warlock/priest — it made `SchoolAllowed` a no-op (era wands can deal any school, so no closed whitelist exists). Replaced by `mod.schoolAllowed` hooks computing the allowed set as book-derived ∪ equipped wand element (`collector._wandSchool`, tooltip-read — not attribution-learned, so it can't be poisoned by a misclaimed wound) ∪ physical. `ClassDB.BookAndWandSchoolMask()` builds the union. Hunter/warrior keep `schoolsAny` (hunter's kit is genuinely broad; warrior is school-1-dominated). Residual: foreign wounds *within* the class set (e.g. a mage's fire on a warlock's target) still pass — school alone can't separate those.
 
 Verified in-game on Retail and Forever (era) solo combat via `/zsbt arep` + `/zsbt auditreport`. Remaining untested surface: instanced group content (raid) — contention/strictness paths only exercise there.
 
@@ -132,21 +136,20 @@ Single-file revert of `Event_Collector.lua`; new module is additive until step 5
 
 # Masterplan: Config UI unification
 
-Status: **SUPERSEDED by "ZCT-style config shell" below (user-directed rebuild, side-by-side with old UI).** Phase 0 audit findings still valid reference.
+Status: **SUPERSEDED by "Config shell" below (user-directed rebuild, side-by-side with old UI).** Phase 0 audit findings still valid reference.
 
 ---
 
-# Masterplan: ZCT-style config shell ("zctui")
+# Masterplan: Config shell (sidebar page-nav)
 
 Status: **DONE — user confirmed working; the shell is now the ONLY config UI.**
-`/zsbt` opens `ConfigShell` directly; `Addon:OpenConfig`/`OpenZCTUI` forward
-to it (legacy-call-site safety); the `zctui` alias is removed; no Blizzard
+`/zsbt` opens `ConfigShell` directly; `Addon:OpenConfig` forwards
+to it (legacy-call-site safety); no Blizzard
 options-panel registration exists. The classic AceConfig tree code remains
 in the tree but is unreachable — do NOT re-add routes to it, and do not
 edit the classic UI files (user standing order). User directive: rebuild
-the config window to match standalone ZCT's *flow and structure* — left
-sidebar page nav, one focused page at a time — while keeping ZSBT's
-widgets, theme, and ZSBT-only features.
+the config window as a left-sidebar page-nav flow — one focused page at
+a time — while keeping ZSBT's widgets, theme, and ZSBT-only features.
 
 ## Verified technical facts (researched 2025-11)
 
@@ -156,11 +159,10 @@ widgets, theme, and ZSBT-only features.
   (AceConfigDialog-3.0.lua ~L1639, ~L1853). This is the embedding mechanism.
 - ZSBT already bundles AceGUI-3.0 and uses it directly (ZSBT_InstantEditBox
   widget ~UI/Config.lua:72, help popup ~3039).
-- ZCT shell reference: `ZCT/UI/Config.lua` — `buildShell()` (~L108-161):
-  900x640 frame, 150px sidebar, NAV buttons, content frame,
-  `pageFrames`/`pageHolders`, `ShowPage(id)` with per-page refresh
-  hooks (`Config._refresh`). Pages = titled InlineGroup + ScrollFrame, or
-  list+editor (combat categories, scroll areas).
+- Shell structure (`UI/ConfigShell.lua`): framed window, sidebar with
+  NAV buttons, content frame, `pageFrames`/`pageHolders`, `ShowPage(id)`
+  with per-page refresh hooks. Pages = titled InlineGroup + ScrollFrame,
+  or list+editor (combat categories, scroll areas).
 - ZSBT options pipeline: `UI/ConfigTabs.lua` builders →
   `BuildOptionsTable()` (UI/Config.lua ~L3520) → `Addon:OpenConfig()`
   rebuilds + `InjectDBProfilesOptions` + `ACR:RegisterOptionsTable("ZSBT")`
@@ -175,12 +177,12 @@ widgets, theme, and ZSBT-only features.
 New files only — `UI/Config.lua`, `UI/ConfigTabs.lua`, satellites, and all
 ACD hooks for "ZSBT" remain untouched:
 
-- `UI/ConfigShell.lua` — ZCT-style frame + sidebar + page host, styled with
-  ZSBT colors/fonts (NOT ZCT's palette — keep ZSBT look).
+- `UI/ConfigShell.lua` — frame + sidebar + page host, styled with ZSBT
+  colors/fonts.
 - `UI/ConfigPages.lua` — NAV registry + per-page options-table builders
   wrapping the existing `BuildTab_*` args.
 
-### Page mapping (ZCT nav order)
+### Page mapping (nav order)
 
 | Nav page | Args source |
 |---|---|
@@ -200,7 +202,7 @@ is an AceGUI "Frame" widget inside the shell's content frame (one container
 per page, fed once, hidden/shown — NOT re-fed on nav).
 
 Sub-group presentation: `childGroups="select"` gives an in-page tab bar
-(preferred — closest to ZCT's focused pages); `"tree"` would need ACD's
+(preferred — closest to the focused-pages feel); `"tree"` would need ACD's
 tree pane inside the page, which we don't want.
 
 ## Required infrastructure
@@ -212,8 +214,8 @@ tree pane inside the page, which we don't want.
    Satellite apps keep their own names — unaffected.
 2. **Rebuild-on-open** — `OpenConfig()` already rebuilds the "ZSBT" table
    per open; extend to rebuild + re-register page tables (builders are pure).
-3. **Slash** — `/zsbt` → `ConfigShell:Toggle()`. The `zctui` alias and the
-   old-UI route were removed at cutover (approved by user).
+3. **Slash** — `/zsbt` → `ConfigShell:Toggle()`. The old-UI route was
+   removed at cutover (approved by user).
 4. **TOC** — add `UI/ConfigShell.lua`, `UI/ConfigPages.lua`.
 
 ## Port/generalize checklist (audit during build)
@@ -228,9 +230,8 @@ tree pane inside the page, which we don't want.
 - `InjectDBProfilesOptions`: AceDB auto-injects only into "ZSBT" — the
   Profiles page uses `BuildTab_ProfilesRoot` (custom); verify it is
   self-contained, do NOT inject into page apps.
-- Scroll-area dropdown args rebuild on show — add `Config._refresh`-style
-  hooks per page like ZCT's.
-- Status/size: keep ZSBT 900x820 unless user prefers ZCT 900x640.
+- Scroll-area dropdown args rebuild on show — refresh hooks run per page.
+- Status/size: keep the shell at 900x820.
 
 ## Phases
 
@@ -240,9 +241,9 @@ tree pane inside the page, which we don't want.
 - **P2** — parity pass: overlays/drag-drop, dynamic args (resource buttons
   per class), Profiles page, satellite launch buttons from pages.
 - **P3 — DONE** — cutover approved and shipped: `/zsbt` opens the shell;
-  `zctui` alias removed; `OpenConfig`/`OpenZCTUI` forward to the shell;
+  `OpenConfig` forwards to the shell;
   classic tree unreachable (kept in-tree for emergency revert only).
-- **P4** (optional ZCT fidelity) — list+editor layouts for Scroll Areas /
+- **P4** (optional) — list+editor layouts for Scroll Areas /
   Resources; promote Spam Control to its own nav page.
 
 ## Risks
@@ -263,9 +264,8 @@ tree pane inside the page, which we don't want.
 - Spam Control: **own nav page** — 9 pages total:
   General, Profiles, Combat Text, Crits, Alerts, Resources,
   Scroll Areas, Spam Control, Help and Support.
-- Cutover: TWO commands coexist — `/zsbt` stays old UI,
-  `/zsbt zctui` opens new shell. Only after user confirms does `/zsbt`
-  swap to the new UI.
+- Cutover: `/zsbt` opens the new shell only after user confirmation;
+  before that it stayed on the old UI.
 
 
 ## Phase 0 audit findings (2025-11)
@@ -308,9 +308,9 @@ If revisited, the only piece arguably worth re-applying alone is the QuickStart 
 ### Phase 3 — Nice-to-haves (not started)
 QuickStart presets/wizard polish; test buttons colocated with tested settings; profile import/export surfacing.
 
-## ZCT-flow restructure (2025-11, user-directed — DONE in dev tree)
+## Sidebar-flow restructure (2025-11, user-directed — DONE in dev tree)
 
-User approved a flow overhaul matching standalone ZCT section order while
+User approved a flow overhaul reordering sections while
 keeping ZSBT look/feel and nested groups. Implemented:
 
 - Quick Start tab REMOVED from tree (`BuildTab_QuickStart` left defined but unhooked).
@@ -597,14 +597,14 @@ except pet melee (0/10 — pet swings never reach the pet stream).
   the vast majority of APIs available in 12.1.5" **and Midnight's addon
   disarmament is active — secret values apply**. Treat it as the Retail
   combat surface: no `COMBAT_LOG_EVENT_UNFILTERED`, `UNIT_COMBAT`
-  secrecy, palette lines — the entire ZCT pipeline ports unchanged.
+  secrecy, palette lines — the entire combat pipeline ports unchanged.
 - Prefer **capability probing over flavor checks** for API differences
   (`if C_DamageMeter`, `if issecretvalue`, etc.); reserve the project-id
   check for content/class differences only.
 
 ## Scope
 
-The ZCT pipeline, bridge, collector, and module hook contract port
+The combat pipeline, collector, and module hook contract port
 unchanged — the secret-value constraints are the same. Only class-module
 *data* differs: Forever content is Classic+ (original-game classes and
 mechanics), so spell ids, talents, and guardian semantics must be
@@ -613,11 +613,18 @@ Classic-Era databases.
 
 ## Roster
 
-Vanilla-style classes are expected (Warrior, Paladin, Hunter, Rogue,
-Priest, Shaman, Mage, Warlock, Druid) but Forever is Classic+ — verify
-the actual roster and any new/changed mechanics on the live client.
-Registry must tolerate absent modules and never register a hook for a
-class the client doesn't have.
+**Verified (build 1.60.1): exactly the original nine classes** —
+Warrior, Paladin, Hunter, Rogue, Priest, Shaman, Mage, Warlock, Druid.
+Forever is Classic+: Skyborne is a new *race*, not a class, and there
+are no death knights/monks/demon hunters. New race/class combos exist
+(Dwarf Shaman, Undead Paladin, Troll Warlock, Orc Mage, ...) but combos
+don't affect module data. `Classes/Era/` now covers all nine:
+Warlock/Warrior/Hunter/Priest are full modules; Mage/Druid/Paladin/
+Rogue/Shaman are **stubs** — `mod.schoolAllowed` (book∪wand∪physical
+via `BookAndWandSchoolMask`), `bookScopedKnowledge`, pet gates where a
+real pet exists (Mage water ele {1,16}, Shaman elementals {1,4}), Mage
+wand `ranged`/5019. Stubs declare no `dots`/`channels`/`exclude` —
+grow them only from Camelot-verified logs.
 
 ## Module layout
 
@@ -1018,19 +1025,19 @@ already means "never a direct hit" → enforce line-kind vetoes in core
 
 # Masterplan: UT kill announcer — restricted-context tier (instances/BGs/raids)
 
-Status: **phase 1 implemented 2026-11-26** — honor-gain announce path +
-restricted-context gate + named/unnamed suppression in `FireUT`. Verified in
-a retail BG: `PLAYER_PVP_KILLS_CHANGED` payload is the CREDITED unit (token
-aliases `player`/`raidN`/`targettarget` resolve to you — the event refires
-per alias), retail honor lines are nameless ("You receive currency: Honor
-Points"), and `UNIT_DIED` delivers readable `Player-` GUIDs even under
-restriction. PvP model: credits → `_utPvpCredits` list (dedup via
-`GetPVPSessionStats` delta when readable, 0.15s near-instant window when
-secret), announced only when a witnessed `Player-` `UNIT_DIED` pairs a
-pending credit AND `_lastOutgoingCombatAt` is ≤2.5s (a naked credit =
-assist/remote — never announces). Deferred: secret-passthrough display
-(rung 4 — needs `string.format` passthrough, `applyTemplate` gsub can't
-take secrets) and the assist/HK `GetPVPSessionStats` delta path.
+Status: **phase 1 implemented 2026-11-26; own-kill scoping added 2026-11-27**
+— every credit path now requires own-kill evidence before announcing (see
+"Own-kill scoping" below). Verified in a retail BG: `PLAYER_PVP_KILLS_CHANGED`
+payload is the CREDITED unit (token aliases `player`/`raidN`/`targettarget`
+resolve to you — the event refires per alias), retail honor lines are
+nameless ("You receive currency: Honor Points"), and `UNIT_DIED` delivers
+readable `Player-` GUIDs even under restriction. PvP model: credits →
+`_utPvpCredits` list (dedup via `GetPVPSessionStats` delta when readable,
+0.15s near-instant window when secret), announced only when a witnessed
+`Player-` `UNIT_DIED` pairs a pending credit AND own-kill evidence holds.
+Deferred: secret-passthrough display (rung 4 — needs `string.format`
+passthrough, `applyTemplate` gsub can't take secrets) and the assist/HK
+`GetPVPSessionStats` delta path.
 
 ## Locked constraint
 
@@ -1060,7 +1067,7 @@ zones). Evaluate lazily at the credit-event site — no global mode flag.
 
 | Signal | Scope | Victim identity |
 |---|---|---|
-| `PARTY_KILL` | PvE kills (own-kill scoped on modern clients — verified: only fires for the player's own blows, follower-dungeon NPCs don't trigger it) | victim GUID — usually secret |
+| `PARTY_KILL` | PvE kills — **party-scoped**: fires for any party member's killing blow (classic CLEU lineage; 12.x only — not present on Forever) | attacker GUID + victim GUID — usually secret under restriction |
 | `PLAYER_PVP_KILLS_CHANGED` | PvP kills (honorable-kill credit) | unit **token** — `UnitName(token)` may resolve even when NPC names secret (enemy player names are a different secrecy class — verify live) |
 | `PLAYER_KILLING_BLOW` | defensive, undocumented — keep existing registration | — |
 | `CHAT_MSG_COMBAT_HONOR_GAIN` | honor credit, both clients | **plain text, never secret** |
@@ -1089,14 +1096,75 @@ For a credit event needing a name, in order:
 ## Honor-line announce path
 
 - Register `CHAT_MSG_COMBAT_HONOR_GAIN` on `_killAnnouncerFrame`.
-- Named line → `FireUT(victimName, "honor-gain", nil)` — plain-text name
-  dedups normally by name key.
+- Named line → `FireUT(victimName, "honor-gain", nil)` gated by own-kill
+  scoping (below) — plain-text name dedups normally by name key.
 - Guard against double-fire: a `partykill`/`pvpkill` firing in the same
   ~1.5s window for an unnamed kill stamps `_utRecentUnnamedFireAt`;
   suppress a subsequent name-keyed honor fire in that window (and
   vice-versa, name fire suppresses a later unnamed fire).
 - Nameless `HONORAWARD` line → credit witness only: stamp
   `_utDeathWitness`-style timestamp, do not announce by itself.
+
+## Own-kill scoping (all credit paths)
+
+Credit signals are **not** own-kill proof: `PARTY_KILL` fires for any
+party member's kill; `PLAYER_PVP_KILLS_CHANGED` fires raid-wide on every
+credited HK (assists + remote); a named honor line accompanies every
+credited HK; the `COMBAT_TEXT_UPDATE` `PARTYKILL`/`PARTY_KILL` FCT type
+is the same feed shape. Each path scopes before `FireUT`:
+
+- **Attacker-exact** (PARTY_KILL only): readable `attackerGUID` must be
+  `UnitGUID("player")` or `UnitGUID("pet")` — a readable foreign attacker
+  is conclusive → skip (`partykill-notmine`).
+- **Victim-proven**: `_ownAtByGuid[guid]` within ~3s — we emitted an own
+  wound on THIS dead unit. For name-keyed paths (honor-gain, ct
+  PARTYKILL) the victim name reverse-looks-up through `_utTargetNames`
+  to the GUID. A resolvable victim we never hit → suppress even when
+  involved.
+- **Blind-involvement fallback**: `_lastOutgoingCombatAt` ≤ 2.5s is only
+  used when there is no data to disprove — victim GUID/name
+  unresolvable, or `_ownAtByGuid` empty (GUID stamps all secreted).
+  Documented residual hole: fighting + a party member's kill nearby can
+  still announce in the blind case.
+- **Foreign-blow veto**: `foreignBlowNear(gSafe, tD)` suppresses when a
+  co-attacker's wound on the victim is newer than our last own hit.
+
+`_ownAtByGuid`/`_woundAtByGuid` only populate when wound-target GUIDs are
+readable; on clients where they are secret the gates degrade to the
+involvement fallback (pre-4.0.10 behavior). Trace labels:
+`partykill-notmine`, `pvpkill-nofight` (prints `hitV`/`gdata`/`foreign`),
+`honor-gain … fire=`.
+
+## Group same-name ambiguity (name-keyed paths)
+
+In a group (`IsInGroup`), name-keyed evidence is ambiguous: packs share
+names and a party member's kill on a same-named mob writes identical
+"X dies"/honor/FCT lines. `utInGroup()` + `utNameToProvenDeadGuid(name, t)`
+are the gates — the resolved GUID must be own-hit (`_ownAtByGuid` ≤3s)
+AND actually dead (`_utDiedGuids` within −1.0…+1.5s). Applied rules:
+
+- `ct PARTYKILL`/`PARTY_KILL` (COMBAT_TEXT_UPDATE): victim name must
+  resolve to a proven dead own-hit GUID; no involvement fallback in
+  groups (fighting is always true mid-pull).
+- `honor-gain` named lines: same gate; group contexts drop the
+  unresolved-name involvement fallback.
+- `witness` (no pending clear): name==last-victim match PLUS the last
+  victim's GUID in `_utDiedGuids` ≤1.5s (+0.5 future tolerance) and not
+  `foreignBlowNear`; else `witness-ambg` suppress.
+- `clear-witnessed` (XP line confirms pending cand): skipped in groups —
+  `unitdied-cand` (GUID-exact + foreign veto) confirms instead
+  (`clear-wit-ambg` trace).
+- `clear-witness` (name-witnessed target clear): in groups with target
+  not seen dead, arms a clear candidate and waits on `unitdied-cand`
+  (`clear-wit-ambg`); when the target WAS seen dead, `foreignBlowNear`
+  at the witness time vetoes (`clear-wit-veto`).
+- `edge-guid`/`edge-name`/`edge-recency` (target deadEdge): `foreignBlowNear`
+  on the edged GUID vetoes all three (`edge-veto`) — a party member's
+  killing blow on our target is not our kill.
+- GUID-exact paths unchanged: `unitdied` (lG==gSafe), `unitdied-cand`
+  (c.guid==gSafe), `clear-died` — all already `foreignBlowNear`-vetoed.
+- Solo (`not IsInGroup`) keeps the pre-fix name-keyed behavior — open
+  world verified working.
 
 ## Assists / HK-without-victim (phase 2, optional)
 
