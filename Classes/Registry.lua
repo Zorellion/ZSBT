@@ -979,7 +979,19 @@ function ClassDB.CastBudget(spellId)
 	end
 	local mod = ClassDB.ActiveModule()
 	if mod and mod.castBudget then
-		return mod.castBudget[spellId]
+		local b = mod.castBudget[spellId]
+		if b ~= nil then return b end
+	end
+	-- Name-keyed budgets (era modules: rank sids are not knowable at
+	-- author time, so cleave-eligible casts declare by name).
+	if mod and type(mod.castBudgetNames) == "table" then
+		local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+		if type(sn) == "string" and sn ~= "" then
+			if sn:find("(", 1, true) then
+				sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+			end
+			return mod.castBudgetNames[sn]
+		end
 	end
 	return nil
 end

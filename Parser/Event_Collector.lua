@@ -1835,6 +1835,45 @@ local function resolveOffTargetDot(self, unit, t, school)
 	return best
 end
 
+-- Off-target channel claim: a channel entry flagged aoe=true (Rain of
+-- Fire, Hellfire) wounds every mob in the area on its tick beat, so a
+-- nameplate wound phase-locked to the channel's own interval is our
+-- wave. Single-target channels (the drains) never reach this — the flag
+-- is the gate. Phase anchors on lastTickAt once confirmed ticks stamp
+-- it, else cast start (waves land at startedAt + n*interval).
+local function resolveOffTargetChannel(self, t, school)
+	local ch = self._channel
+	if type(ch) ~= "table" or type(ch.spellId) ~= "number"
+		or type(ch.untilAt) ~= "number" or t > ch.untilAt then
+		return nil
+	end
+	local ent = ZSBT.ClassDB and ZSBT.ClassDB.ChannelMatch
+		and ZSBT.ClassDB.ChannelMatch(ch.spellId) or nil
+	if not (ent and ent.aoe == true) then return nil end
+	if ch.school ~= nil and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)
+		and dotEntrySchoolEq(ch.school, school) ~= true then
+		return nil
+	end
+	-- White-hit veto: a melee/ranged line near the wound is a swing,
+	-- never a channel wave. Direct/tick lines can't veto — the era wave
+	-- line kind is unverified and may be either.
+	local zbtVeto = ZSBT.ZBattleText
+	if zbtVeto and zbtVeto.PeekDamageLine
+		and zbtVeto:PeekDamageLine(t, 0.30, { melee = true, ranged = true }) ~= nil then
+		return nil
+	end
+	local iv = (type(ent.interval) == "number" and ent.interval > 0) and ent.interval or nil
+	if iv then
+		local anchor = (type(ch.lastTickAt) == "number" and ch.lastTickAt > 0 and ch.lastTickAt)
+			or (type(ch.startedAt) == "number" and ch.startedAt)
+		if anchor then
+			local phase = (t - anchor) % iv
+			if math.min(phase, iv - phase) > 0.35 then return nil end
+		end
+	end
+	return ch.spellId
+end
+
 local function arePetsEnabled()
 	local petConf = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.pets
 	return petConf and petConf.enabled == true
@@ -5274,6 +5313,7 @@ Collector._miwClaim = miwClaim
 Collector._matchOutgoingHotTick = matchOutgoingHotTick
 Collector._queuePendingHotHeal = queuePendingHotHeal
 Collector._resolveOffTargetDot = resolveOffTargetDot
+Collector._resolveOffTargetChannel = resolveOffTargetChannel
 Collector._flushBestOutgoing = flushBestOutgoing
 Collector._castSchoolOk = castSchoolOk
 Collector._swingExplainsHit = swingExplainsHit
@@ -5499,10 +5539,15 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						if hostile then
 							local offSid = nil
 							local offSidIsDot = false
+							local offSidIsChannel = false
 							local offTgtName = H.safeUnitName(unit)
 							if H.offTargetDotsEnabled() then
 								offSid = self:_resolveOffTargetDot(unit, H.now(), school)
 								offSidIsDot = offSid ~= nil
+								if offSid == nil then
+									offSid = self:_resolveOffTargetChannel(H.now(), school)
+									offSidIsChannel = offSid ~= nil
+								end
 							end
 							-- Cleave fan-out: one cast wounds every mob in
 							-- range, but only the target's wound can cast-
@@ -5669,7 +5714,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 									amountSource = "COMBAT_LOG",
 									targetName = offTgtName,
 									isCrit = isCritOff,
-									isPeriodic = offSidIsDot or nil,
+									isPeriodic = (offSidIsDot or offSidIsChannel) or nil,
 									schoolMask = (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)) and school or nil,
 								})
 								emitted = true

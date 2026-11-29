@@ -60,8 +60,10 @@ mod.channels = {
 	{ names = { "Drain Mana" },   duration = 6.0,  tickMin = 0.5, school = 32, interval = 1 },
 	-- Era Rain of Fire is channeled: 4 waves over ~8s. tickMin is kept
 	-- proportional so foreign fire ticks can't ride a wide window.
-	{ names = { "Rain of Fire" }, duration = 9.0,  tickMin = 1.2, school = 4,  interval = 2 },
-	{ names = { "Hellfire" },     duration = 16.0, tickMin = 0.5, school = 4,  interval = 1 },
+	-- aoe=true: every wave wounds every mob in the area — off-target
+	-- nameplate wounds claim it via resolveOffTargetChannel phase-lock.
+	{ names = { "Rain of Fire" }, duration = 9.0,  tickMin = 1.2, school = 4,  interval = 2, aoe = true },
+	{ names = { "Hellfire" },     duration = 16.0, tickMin = 0.5, school = 4,  interval = 1, aoe = true },
 }
 
 -- Denied outright: spells that parse as periodic or sit in the
@@ -79,6 +81,15 @@ mod.channels = {
 -- nearby DoT ticks steal it (or the bolt stealing a tick line).
 mod.ranged = { "Shoot" }
 mod.rangedIds = { 5019 }
+
+-- Name-keyed cast budgets (CastBudget resolves ranks via CleanSpellName):
+-- non-channeled burst AoE that wounds every mob in the blast. Seed of
+-- Corruption's detonation is a cast, not a channel, so the live-channel
+-- claim can't see it — the budget opens cleave fan-out instead (direct
+-- lines self-limit naming to the real hit count).
+mod.castBudgetNames = {
+	["Seed of Corruption"] = 8,
+}
 
 mod.exclude = {
 	"Health Funnel",
