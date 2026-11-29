@@ -84,6 +84,26 @@ local function spellSchoolFits(learned, school)
 	return learned == 127 and (school == 124 or school == 126)
 end
 
+-- Candidate-foreign evidence feed for the contested detector. Wounds
+-- dropped-for-attribution or claimed by a cast emit/return before any
+-- downstream feed site sees them, starving autoContested in exactly the
+-- fights it exists for — queue them here; the pump's 0.15s defer +
+-- MINE-line excuse still decides bare-ness at recheck. Deduped: several
+-- sites can see the same wound (claim-loop candidates, bypass→generic
+-- convergence), and same-eval stamps microseconds apart would read as
+-- a cadence pair and false-arm.
+local function feedAutoCand(self, t)
+	local pend = self._autoCandPend
+	if type(pend) ~= "table" then
+		pend = {}
+		self._autoCandPend = pend
+	end
+	local lastP = pend[#pend]
+	if not (type(lastP) == "number" and (t - lastP) >= 0 and (t - lastP) < 0.05) then
+		pend[#pend + 1] = t
+	end
+end
+
 local castSchoolOk -- fwd decl; real def below
 local auraSpellName -- fwd decl; pet-evidence veto calls it before the real def below
 local consumeBestPendingCast -- fwd decl; emit() calls it before the real def below
@@ -314,25 +334,47 @@ castSchoolOk = function(self, spellId, school)
 			local learned = self._learnedSpellSchool and self._learnedSpellSchool[spellId]
 			if learned ~= nil then return spellSchoolFits(learned, school) end
 		end
-		-- Contested horizon: while the foreign-attacker detector is armed a
-		-- wound whose school can't be this cast's is foreign damage on a
-		-- shared target (observed: Corruption/Bane of Agony claiming holy
-		-- and frost wounds in a crowded Redridge) — extend the
-		-- declared/learned veto past the phys boundary. Uncontested keeps
-		-- the anomaly exemption: solo has no foreign wounds to veto.
-		if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)
-			and autoContested and autoContested(self, now(), false) then
+		-- Contested horizon: a wound whose school can't be this cast's is
+		-- foreign damage on a shared target (observed: Corruption/Bane of
+		-- Agony claiming holy/frost wounds in a crowded Redridge) — when
+		-- the detector is armed the declared/learned veto extends past
+		-- the phys boundary. The fit check runs regardless of armed
+		-- state: a concrete mismatch queues into the deferred bare-wound
+		-- pump as candidate-foreign evidence, because claimed wounds emit
+		-- before any feed site sees them — that starvation kept the
+		-- detector off through cast-heavy group fights (audit: armed ~3s
+		-- of a 167s instance while impossible-school claims landed).
+		-- Uncontested the claim still passes (paladin anomaly exemption);
+		-- the pump's 0.15s defer + line-excuse applies, so an own wound
+		-- briefly mismatched under another spell's record has its MINE
+		-- line and is excused before it can arm anything.
+		if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school) then
+			local mismatch = nil
 			local facts = SpellFacts(spellId)
-			if facts and facts.damages == false then return false end
-			if facts and type(facts.school) == "number" then
-				return spellSchoolFits(facts.school, school)
+			if facts and facts.damages == false then
+				mismatch = true
+			elseif facts and type(facts.school) == "number" then
+				mismatch = spellSchoolFits(facts.school, school) ~= true
+			else
+				if ZSBT.ClassDB and ZSBT.ClassDB.DeclaredSchoolFits then
+					local fits = ZSBT.ClassDB.DeclaredSchoolFits(spellId, school)
+					if fits ~= nil then mismatch = fits ~= true end
+				end
+				if mismatch == nil then
+					local learned = self._learnedSpellSchool
+						and self._learnedSpellSchool[spellId]
+					if learned ~= nil then
+						mismatch = spellSchoolFits(learned, school) ~= true
+					end
+				end
 			end
-			if ZSBT.ClassDB and ZSBT.ClassDB.DeclaredSchoolFits then
-				local fits = ZSBT.ClassDB.DeclaredSchoolFits(spellId, school)
-				if fits ~= nil then return fits end
+			if mismatch == true then
+				local tN = now()
+				feedAutoCand(self, tN)
+				if autoContested and autoContested(self, tN, false) then
+					return false
+				end
 			end
-			local learned = self._learnedSpellSchool and self._learnedSpellSchool[spellId]
-			if learned ~= nil then return spellSchoolFits(learned, school) end
 		end
 		return true
 	end
@@ -6412,6 +6454,31 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				if restrict and not spellId then
 					return
 				end
+				if not spellId then
+					-- Provable-foreign gate: a MISS/DODGE/PARRY on target
+					-- requires an own-side attacker (UNIT_COMBAT carries no
+					-- source unit). With the player verifiably out of combat
+					-- and no in-combat pet, the miss cannot be ours — on
+					-- Forever this reports every attacker's outcomes on the
+					-- mob, so an idle player merely targeting a mob others
+					-- fight printed their misses. Unreadable combat state
+					-- stays permissive (no false drops on secret reads).
+					local playerOOC, petNoMiss = false, false
+					if UnitAffectingCombat then
+						local okC, inC = pcall(UnitAffectingCombat, "player")
+						if okC and inC == false then playerOOC = true end
+						if UnitExists then
+							local okE, hasPetU = pcall(UnitExists, "pet")
+							if okE and hasPetU == false then
+								petNoMiss = true
+							elseif okE and hasPetU == true then
+								local okP, inP = pcall(UnitAffectingCombat, "pet")
+								if okP and inP == false then petNoMiss = true end
+							end
+						end
+					end
+					if playerOOC and petNoMiss then return end
+				end
 				H.emit("OUTGOING_MISS_COMBAT", {
 					timestamp = t,
 					amountText = actionStr,
@@ -6804,6 +6871,12 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			-- attacker is guaranteed) — drop it without feeding detection.
 			if restrict and (not matchedCast) then
 				if inInst == true then
+					-- Unattributed in an instance = bare candidate-foreign
+					-- evidence — feed the detector before the veto branch
+					-- either emits it generic or kills it. Without this
+					-- the BYPASS wounds (which continue to line pairing)
+					-- never arm contested and keep stealing own lines.
+					feedAutoCand(self, t)
 					-- v2: MY_PET/MINE lines can still prove unattributed
 					-- wounds in instances (pet melee, autos); FLIN vetoes
 					-- the guaranteed co-attacker's hits at flush instead.
@@ -6919,6 +6992,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			-- swinging. This reduces leakage when other players are also attacking your target.
 			if (restrict ~= true) and (quietMode ~= true) and (spellId == nil) then
 				if inInst == true then
+					feedAutoCand(self, t)
 					if H.zbtVetoActive() then
 						H.dbgDrop("BYPASS_INST_UNATTR", self._castToken, school)
 					else
@@ -7691,6 +7765,11 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 		-- damage carries a MINE line and never feeds) and dies while armed.
 		if spellId == nil then
 			if inInst == true then
+				-- Convergence point: every unattributed target wound that
+				-- survived the named paths feeds the detector here — in
+				-- an instance these are the bare wounds the detector was
+				-- built for, and dropping them without feeding starved it.
+				feedAutoCand(self, t)
 				if H.zbtVetoActive() then
 					H.dbgDrop("BYPASS_INST_UNATTR", self._castToken, school)
 				else

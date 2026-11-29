@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.1.1
+
+### Fixed
+- **Foreign miss/dodge/parry scrolling while idle with a hostile mob targeted (Forever)** — `UNIT_COMBAT(target)` on Forever reports *every* attacker's outcome against the mob with no source attribution, and the outgoing miss emit required only a non-restricted tier or a spell claim. After the spell-claim fails, a provable-foreign gate now drops the miss: `UnitAffectingCombat("player")` verifiably false AND no verifiably-fighting pet means nothing on our side can be attacking. Secret/unreadable combat state stays permissive (no Retail regression); in-combat-but-not-attacking-this-target misses remain the strictness tier's job.
+- **Contested-detector starvation in instances (Forever)** — `autoContested` armed only from bare wounds reaching a small set of downstream feed sites; in-instance foreign wounds died at `BYPASS_INST_UNATTR`/`INST_UNATTR`/generic-emit gates *before* feeding, so the detector stayed dormant ~98% of a dungeon run and the school veto almost never ran. New `feedAutoCand` helper queues bare-wound evidence (0.05s dedup, same MINE-line excuse deferral) at the `castSchoolOk` mismatch path and all three in-instance bypass gates; off-target cleave traffic deliberately still does not feed (target contention must not arm on other mobs' fights). Result: impossible-school claims (e.g. a foreign frost wound under `Corruption`) now arm the detector within ~1s instead of running the whole fight, and the `AUDSCH` generic-school veto actually engages between claim bursts.
+
 ## 4.1.0
 
 ### Added
