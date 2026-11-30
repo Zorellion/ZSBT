@@ -104,3 +104,8 @@ It provides:
 
 ## Author
 Zorellion
+
+## Credits
+
+- **Mikord** — MikScrollingBattleText. The scroll/crit animation engine (`UI/ScrollAreaFrames.lua`) is adapted from MSBT's animation styles.
+- **Tarolg** — Forever Combat Text. The combat-line interception framework (`Parser/ZBattleText.lua` and the surrounding pairing pipeline) is adapted under the MIT license; see `Parser/LICENSE-ForeverCombatText`.

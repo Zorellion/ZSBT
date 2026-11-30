@@ -1,5 +1,10 @@
 ------------------------------------------------------------------------
 -- Zore's Scrolling Battle Text - Scroll Area Visualization
+--
+-- Scroll/crit animation engine adapted from MikScrollingBattleText
+-- (Mikord). Scroll-style, Pow, and sticky-crit placement follow the
+-- reference implementation.
+--
 -- Feature A: Unlock/Lock mode - draggable colored frames showing area
 --            positions and sizes on screen.
 -- Feature B: Test animation - fires dummy text into a scroll area.

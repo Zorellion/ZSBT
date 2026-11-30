@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.3a
+
+### Changed
+- **Attribution added** — credits section in the README plus header comments in the adapted sources: the scroll/crit animation engine (`UI/ScrollAreaFrames.lua`) is adapted from MikScrollingBattleText (Mikord), and the combat-line interception framework (`Parser/ZBattleText.lua`) is adapted from Forever Combat Text (Tarolg, MIT). Ships `Parser/LICENSE-ForeverCombatText` to satisfy the MIT notice requirement. No behavior changes.
+
 ## 4.1.3
 
 ### Added

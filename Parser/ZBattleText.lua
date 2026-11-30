@@ -1,6 +1,9 @@
 ------------------------------------------------------------------------
 -- Zore's Scrolling Battle Text - ZBattleText combat-log signal
 --
+-- Combat-line interception framework adapted from Forever Combat Text
+-- (Tarolg, MIT). See Parser/LICENSE-ForeverCombatText.
+--
 -- Writes a "ZBattleText" filter into Blizzard_CombatLog_Filters at
 -- PLAYER_LOGOUT (mid-session application can taint the secure
 -- combat-log processor) and verifies it at login. The filter is
