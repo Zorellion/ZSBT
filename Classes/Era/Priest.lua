@@ -70,6 +70,11 @@ mod.channels = {
 	-- Night-elf racial channel (arcane 0x40). Harmless where the name
 	-- doesn't exist.
 	{ names = { "Starshards" },  duration = 6.0, tickMin = 0.5, school = 64, interval = 1 },
+	-- Penance (Forever-new): a short channel that damages an enemy or
+	-- heals an ally — single-target, so NO aoe flag. Duration/cadence
+	-- unverified; a wrong interval fails to phase-lock and the tick
+	-- stays generic, honest not misnamed.
+	{ names = { "Penance" },     duration = 3.0, tickMin = 0.5, school = 2,  interval = 1 },
 }
 
 -- Self-target HoTs: the collector seeds a record on cast and claims
@@ -77,6 +82,15 @@ mod.channels = {
 -- cadence hint. Era Renew: 15s, 3s ticks.
 mod.hots = {
 	{ names = { "Renew" }, interval = 3, duration = 15 },
+}
+
+-- Instant multi-target casts: budget seeds so each target's hit can
+-- claim the name (direct lines self-limit to the real hit count).
+-- Holy Nova is confirmed on Forever (Searing Light can make it free);
+-- only its enemy-damage half claims — the heal half routes through the
+-- outgoing-heal pipeline.
+mod.castBudgetNames = {
+	["Holy Nova"] = 8,
 }
 
 -- Denied outright: buffs/heals/utility that never deal enemy damage —

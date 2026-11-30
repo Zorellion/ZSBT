@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.1.2
+
+### Added
+- **Forever class AoE kits** (from client-data diffs vs Classic Era): channeled AoE gains `aoe = true` so every wave claims nameplate wounds — Mage **Blizzard**, Druid **Hurricane**, Hunter **Volley** (moved from `mod.dots` into `mod.channels`, where it actually belongs as a channeled ground AoE). Instant multi-target casts get name-keyed budgets via `mod.castBudgetNames` — Warrior Thunder Clap/Cleave/**Whirlwind**, Hunter Multi-Shot, Shaman Chain Lightning/**Fire Nova** (a direct AoE *spell* on Forever — the totem ranks were dropped), Priest Holy Nova, Mage Arcane Explosion/Cone of Cold/Blast Wave/Flamestrike/Frost Nova, Paladin Holy Wrath, Druid Swipe.
+- **Priest Penance channel** (Forever-new) — declared single-target (no `aoe` flag), so its ticks name correctly without claiming other mobs.
+
+### Notes
+- All new channel durations/intervals are era-canonical pending a Camelot log — the phase-lock design fails honest (generic ticks, never misnamed) if Forever retuned a cadence.
+- Seed of Corruption stays declared-but-inert: it's not in Forever's new-spell list.
+
 ## 4.1.1
 
 ### Added

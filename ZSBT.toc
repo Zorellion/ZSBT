@@ -8,7 +8,7 @@
 
 ## Author: Zorellion
 
-## Version: 4.1.1
+## Version: 4.1.2
 
 ## SavedVariables: ZSBTDB
 
@@ -203,4 +203,3 @@ UI\ConfigShell.lua
 UI\ScrollAreaFrames.lua
 
 UI\QuickControlBar.lua
-

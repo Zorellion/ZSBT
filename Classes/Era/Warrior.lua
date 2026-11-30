@@ -127,6 +127,12 @@ mod.castBudget = {
 	[8198] = 4, -- Thunder Clap r2
 	[845]  = 2, -- Cleave r1 — target + one nearby enemy
 }
+-- Name-keyed so every rank claims, not just the logged sids above.
+mod.castBudgetNames = {
+	["Thunder Clap"] = 4,
+	["Cleave"] = 2,
+	["Whirlwind"] = 4, -- Arms-talent spin, hits up to 4 (era-canonical)
+}
 
 -- Warriors melee for real — autos are legitimate display. No vetoAuto.
 -- Warriors have no pets — no petSchool/guardian functions.

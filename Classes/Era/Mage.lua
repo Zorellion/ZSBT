@@ -2,9 +2,10 @@
 -- (Camelot, project 18). Loaded ONLY on Forever via the ClassDB gate —
 -- mod.client = "era" makes this file inert on Retail.
 --
--- STUB: closes the school gates only — book-derived ∪ wand ∪ physical
--- whitelist, pet element schools, wand ranged family. No dots/channels/
--- exclude declared: unverified era mechanics stay generic rather than
+-- Closes the school gates (book-derived ∪ wand ∪ physical whitelist,
+-- pet element schools, wand ranged family) and declares the mage's AoE
+-- kit from Forever client-data diffs (1.60.1 vs Classic Era). No dots/
+-- exclude yet: unverified era mechanics stay generic rather than
 -- misnamed (verify from a Camelot log before declaring).
 
 local ADDON_NAME, ZSBT = ...
@@ -20,6 +21,27 @@ mod.bookScopedKnowledge = true
 -- wounds; 5019 is the unranked action id from the live book.
 mod.ranged = { "Shoot" }
 mod.rangedIds = { 5019 }
+
+mod.channels = {
+	-- Era Blizzard: 8s channel, ~1s frost ticks (school 0x10).
+	-- aoe=true: every tick wounds every mob in the area — off-target
+	-- nameplate wounds claim it via resolveOffTargetChannel phase-lock.
+	-- Forever may retune duration/cadence — a wrong interval fails to
+	-- phase-lock and the tick stays generic, honest not misnamed.
+	{ names = { "Blizzard" }, duration = 8.0, tickMin = 0.5, school = 16, interval = 1, aoe = true },
+}
+
+-- Instant-cast multi-target spells: the cast seeds a budget so each
+-- target's hit can claim the name (direct lines self-limit to the real
+-- hit count). Confirmed present on Forever via the client-data diff —
+-- none of these appear in the mage changed/dropped lists.
+mod.castBudgetNames = {
+	["Arcane Explosion"] = 8,
+	["Cone of Cold"] = 8,
+	["Blast Wave"] = 8,
+	["Flamestrike"] = 8,
+	["Frost Nova"] = 8,
+}
 
 -- book-derived ∪ wand element ∪ physical — see Era/Warlock.lua.
 function mod.schoolAllowed(schoolMask, helpers)

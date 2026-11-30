@@ -41,9 +41,15 @@ mod.dots = {
 	-- Camelot cadence unverified — flag provisional).
 	{ names = { "Immolation Trap Effect", "Immolation Trap" },
 	                                                    school = 4, interval = 3 },
-	-- Volley: 1s arcane ticks while channeled (travels, area) —
-	-- declared as a dot so its ticks bind the channel record.
-	{ names = { "Volley" },                           school = 64, interval = 1 },
+}
+
+mod.channels = {
+	-- Era Volley: 6s channel, ~1s arcane ticks (school 0x40) raining on
+	-- a ground area — a real channel, not a DoT: it lives here so the
+	-- live-channel record binds its ticks AND claims off-target waves
+	-- (aoe=true → resolveOffTargetChannel phase-lock). Forever may
+	-- retune duration/cadence — wrong values fail generic, not misnamed.
+	{ names = { "Volley" }, duration = 6.0, tickMin = 0.5, school = 64, interval = 1, aoe = true },
 }
 
 -- Raptor Strike is the hunter's next-swing strike (a replaces-swing
@@ -77,9 +83,15 @@ mod.exclude = {
 	"Read Leyline", "Walk on Air", "Elemental Insight", "Wind Blessed",
 }
 
--- Multi-target casts: Multi-Shot caps at 3.
+-- Multi-target casts: Multi-Shot caps at 3 (still on Forever — it now
+-- shares Aimed Shot's cooldown per the client diff, but the target cap
+-- is unchanged).
 mod.castBudget = {
 	[2643] = 3, -- Multi-Shot
+}
+-- Name-keyed so every rank claims, not just the verified r1 sid.
+mod.castBudgetNames = {
+	["Multi-Shot"] = 3,
 }
 
 -- Hunters fight across phys + arcane (Arcane Shot) + nature (Serpent)

@@ -2,10 +2,11 @@
 -- client (Camelot, project 18). Loaded ONLY on Forever via the ClassDB
 -- gate — mod.client = "era" makes this file inert on Retail.
 --
--- STUB: closes the school gates only — book-derived ∪ wand ∪ physical
--- whitelist, elemental guardian schools. No dots/channels/exclude
--- declared: unverified era mechanics stay generic rather than misnamed
--- (verify from a Camelot log before declaring).
+-- Closes the school gates (book-derived ∪ wand ∪ physical whitelist,
+-- elemental guardian schools) and declares the shaman's multi-target
+-- cast kit from Forever client-data diffs (1.60.1 vs Classic Era).
+-- No dots/channels/exclude yet: unverified era mechanics stay generic
+-- rather than misnamed (verify from a Camelot log before declaring).
 
 local ADDON_NAME, ZSBT = ...
 if not ZSBT or not ZSBT.ClassDB then return end
@@ -14,6 +15,20 @@ local mod = {}
 mod.client = "era"
 
 mod.bookScopedKnowledge = true
+
+-- Instant multi-target casts: budget seeds so each target's hit can
+-- claim the name (direct lines self-limit to the real hit count).
+--   Chain Lightning — jumps to ~3 targets (era-canonical; all eight
+--     Forever rank ids covered name-keyed).
+--   Fire Nova — on Forever this is a direct AoE SPELL, not a totem:
+--     the diff shows "your Fire Nova spell… reduces its cooldown" and
+--     the Fire Nova Totem ranks are dropped. Magma Totem stays a
+--     pulsing totem — its ticks are pet/guardian-routed, NOT covered
+--     by this budget path.
+mod.castBudgetNames = {
+	["Chain Lightning"] = 4,
+	["Fire Nova"] = 8,
+}
 
 function mod.schoolAllowed(schoolMask, helpers)
 	if not (helpers and helpers.safeNumber and helpers.safeNumber(schoolMask)) then

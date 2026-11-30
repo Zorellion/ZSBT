@@ -86,7 +86,11 @@ mod.rangedIds = { 5019 }
 -- non-channeled burst AoE that wounds every mob in the blast. Seed of
 -- Corruption's detonation is a cast, not a channel, so the live-channel
 -- claim can't see it — the budget opens cleave fan-out instead (direct
--- lines self-limit naming to the real hit count).
+-- lines self-limit naming to the real hit count). NOTE: SoC is NOT in
+-- Forever's new-spell list (Bane of Havoc, Conflagrate, Curse of the
+-- Elements, Incinerate, Wrack, …) — probably absent on this client;
+-- the declaration stays inert (name-keyed match never fires) and can
+-- be re-verified if a Camelot spellbook ever lists it.
 mod.castBudgetNames = {
 	["Seed of Corruption"] = 8,
 }
