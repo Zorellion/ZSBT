@@ -178,6 +178,13 @@ local function getShellSize()
 	local s = g and g.configShellSize
 	local w = (type(s) == "table" and tonumber(s.width)) or DEFAULT_W
 	local h = (type(s) == "table" and tonumber(s.height)) or DEFAULT_H
+	-- Clamp restored sizes to the same bounds the grip enforces — a
+	-- persisted out-of-range value (unbounded-resize session, different
+	-- resolution, UI-scale change) would otherwise restore huge forever.
+	local mw = math.max(MIN_W, math.floor(GetScreenWidth() or DEFAULT_W))
+	local mh = math.max(MIN_H, math.floor(GetScreenHeight() or DEFAULT_H))
+	w = math.min(math.max(w, MIN_W), mw)
+	h = math.min(math.max(h, MIN_H), mh)
 	return w, h
 end
 
@@ -200,7 +207,12 @@ local function buildShell()
 	frame:SetScript("OnDragStart", frame.StartMoving)
 	frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
 	frame:SetResizable(true)
-	frame:SetResizeBounds(MIN_W, MIN_H)
+	-- Max bound = screen size: an unbounded resize can grow the frame
+	-- past the display and strand the grip off-screen (the stuck-huge
+	-- window bug). Floor the max at the min for tiny resolutions.
+	local maxW = math.max(MIN_W, math.floor(GetScreenWidth() or DEFAULT_W))
+	local maxH = math.max(MIN_H, math.floor(GetScreenHeight() or DEFAULT_H))
+	frame:SetResizeBounds(MIN_W, MIN_H, maxW, maxH)
 	frame:SetFrameStrata("DIALOG")
 	frame:SetClampedToScreen(true)
 	setBg(frame, COL.bg, { 0.35, 0.55, 0.35, 1 })
@@ -291,13 +303,45 @@ local function buildClassPage(pf)
 	body:SetPoint("TOPLEFT", pf, "TOPLEFT", 20, -56)
 
 	-- Long descriptions live in hover tooltips so the page stays compact.
+	-- Word-wrap manually: GameTooltip's own wrap flag depends on a width
+	-- that isn't set for a fresh tooltip, so wrapped text ran clipped.
+	local function tipWrap(s, limit)
+		local lines, line = {}, ""
+		for w in tostring(s):gmatch("%S+") do
+			if #line > 0 and #line + 1 + #w > limit then
+				lines[#lines + 1] = line
+				line = w
+			else
+				line = (#line > 0) and (line .. " " .. w) or w
+			end
+		end
+		if #line > 0 then lines[#lines + 1] = line end
+		return lines
+	end
 	local function attachTip(f, tipFn)
 		f:SetScript("OnEnter", function(self)
 			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetText(tipFn(), 1, 1, 1, 1, true)
+			GameTooltip:SetClampedToScreen(true)
+			GameTooltip:ClearLines()
+			for _, ln in ipairs(tipWrap(tipFn(), 52)) do
+				GameTooltip:AddLine(ln, 1, 1, 1)
+			end
+			-- Line 1 renders in the larger header font by default — pin
+			-- every line to the body font so wrapped text is one size.
+			local bodyFont = GameTooltipText or GameFontHighlightSmall
+			for i = 1, GameTooltip:NumLines() do
+				local fs = _G["GameTooltipTextLeft" .. i]
+				if fs then fs:SetFontObject(bodyFont) end
+			end
 			GameTooltip:Show()
 		end)
-		f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		f:SetScript("OnLeave", function()
+			GameTooltip:Hide()
+			-- Restore line 1's header font — GameTooltip is shared state
+			-- and the next user's tooltip expects the default.
+			local fs = GameTooltipTextLeft1
+			if fs and GameTooltipHeaderText then fs:SetFontObject(GameTooltipHeaderText) end
+		end)
 	end
 
 	-- Class-flavored guardian naming for the tooltip (module-declared).
@@ -774,22 +818,279 @@ local function buildClassPage(pf)
 		end
 	end)
 
+	--------------------------------------------------------------------
+	-- Module knowledge rows are clickable: DoT/Channel/Cast rows expand
+	-- a shared tuning panel INSIDE the scroll (accordion — the rows below
+	-- re-flow under it, nothing overlaps). The panel edits profile-level
+	-- per-spell overrides; the module file stays the authored default.
+	--------------------------------------------------------------------
 	local knowledgeRows = {}
-	local function refreshKnowledge()
+	local selectedKey = nil
+	local detailPanel, dW = nil, nil
+	local refreshKnowledge
+	local DETAIL_H = 150
+
+	local function rowKey(e)
+		return tostring(e.kind) .. ":" .. tostring(e.name)
+	end
+
+	local function setOverride(name, key, val)
+		local prof = ZSBT.db and ZSBT.db.profile
+		if not prof then return end
+		prof.classModule = prof.classModule or {}
+		local so = prof.classModule.spellOverrides or {}
+		prof.classModule.spellOverrides = so
+		local ov = so[name] or {}
+		so[name] = ov
+		ov[key] = val
+		if next(ov) == nil then so[name] = nil end
+		if next(so) == nil then prof.classModule.spellOverrides = nil end
+	end
+
+	local function numBox(parent, x, y)
+		local eb = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+		eb:SetSize(46, 18)
+		eb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+		eb:SetAutoFocus(false)
+		eb:SetMaxLetters(6)
+		eb:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+		return eb
+	end
+
+	local function panelLabel(x, y, text)
+		local fs = shellFont(detailPanel, 10, COL.dim or COL.text, text)
+		fs:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", x, y)
+		return fs
+	end
+
+	local function fieldRow(y, l1, l2)
+		local a = { lbl = panelLabel(10, y, l1), eb = numBox(detailPanel, 132, y + 4) }
+		local b = { lbl = panelLabel(206, y, l2), eb = numBox(detailPanel, 332, y + 4) }
+		return a, b
+	end
+
+	local function fmtNum(v)
+		if type(v) ~= "number" then return "" end
+		return (v == math.floor(v)) and tostring(v) or ("%.2f"):format(v)
+	end
+
+	local function commitNum(eb, name, key, lo, hi)
+		local raw = eb:GetText()
+		local v = tonumber(raw)
+		if v ~= nil and v >= lo and v <= hi then
+			setOverride(name, key, v)
+		elseif raw == "" then
+			setOverride(name, key, nil)
+		else
+			return false
+		end
+		return true
+	end
+
+	local function ensureDetailPanel()
+		if detailPanel then return end
+		detailPanel = CreateFrame("Frame", nil, knowledgeChild, "BackdropTemplate")
+		detailPanel:SetSize(400, DETAIL_H)
+		setBg(detailPanel, { 0.10, 0.11, 0.14, 0.95 },
+			{ COL.accent[1], COL.accent[2], COL.accent[3], 0.55 })
+		dW = {}
+
+		dW.cbEnabled = CreateFrame("CheckButton", nil, detailPanel, "InterfaceOptionsCheckButtonTemplate")
+		dW.cbEnabled:SetSize(22, 22)
+		dW.cbEnabled:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 6, -5)
+		dW.cbEnabled.Text:SetText(L["Enabled"])
+		dW.cbEnabled.Text:SetTextColor(1, 1, 1)
+		attachTip(dW.cbEnabled, function()
+			return L["Uncheck to stop naming this spell's damage — its hits will show unnamed."]
+		end)
+
+		dW.cbNoLearn = CreateFrame("CheckButton", nil, detailPanel, "InterfaceOptionsCheckButtonTemplate")
+		dW.cbNoLearn:SetSize(22, 22)
+		dW.cbNoLearn:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 150, -5)
+		dW.cbNoLearn.Text:SetText(L["Ignore learned data"])
+		dW.cbNoLearn.Text:SetTextColor(1, 1, 1)
+		attachTip(dW.cbNoLearn, function()
+			return L["Lock this spell to the built-in tick timing and ignore anything the addon has learned about it."]
+		end)
+
+		dW.tol, dW.fd = fieldRow(-34, L["Timing tolerance"], L["First-tick delay"])
+		attachTip(dW.tol.eb, function()
+			return L["How far off the expected tick time a hit can be and still get this spell's name, in seconds (0.15-0.80). Raise it if ticks show up unnamed."]
+		end)
+		attachTip(dW.fd.eb, function()
+			return L["Seconds before the first tick after the spell lands — for spells whose damage arrives late, like missiles in flight."]
+		end)
+		dW.dur, dW.pri = fieldRow(-60, L["Aura duration"], L["Priority"])
+		attachTip(dW.dur.eb, function()
+			return L["How long the effect lasts, in seconds. Damage after that is never named as this spell."]
+		end)
+		attachTip(dW.pri.eb, function()
+			return L["When two spells could own the same tick, the higher number wins. Guessing wrong is possible — leave blank to always show unnamed on a tie."]
+		end)
+		dW.bud = { lbl = panelLabel(10, -86, L["Max targets"]), eb = numBox(detailPanel, 132, -82) }
+		attachTip(dW.bud.eb, function()
+			return L["The most targets one cast of this spell can hit."]
+		end)
+
+		dW.info = shellFont(detailPanel, 10, COL.dim or COL.text, "")
+		dW.info:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -112)
+		dW.info:SetWidth(300)
+		dW.info:SetJustifyH("LEFT")
+
+		dW.reset = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
+		dW.reset:SetSize(60, 20)
+		dW.reset:SetPoint("BOTTOMRIGHT", detailPanel, "BOTTOMRIGHT", -8, 8)
+		dW.reset:SetText(L["Reset"])
+		dW.reset:SetScript("OnClick", function()
+			if dW._name then
+				setOverride(dW._name, "enabled", nil)
+				setOverride(dW._name, "noLearn", nil)
+				setOverride(dW._name, "tolerance", nil)
+				setOverride(dW._name, "firstTickDelay", nil)
+				setOverride(dW._name, "duration", nil)
+				setOverride(dW._name, "priority", nil)
+				setOverride(dW._name, "budget", nil)
+			end
+			refreshKnowledge()
+		end)
+	end
+
+	local function bindNum(eb, name, key, lo, hi)
+		eb:SetScript("OnEnterPressed", function(self)
+			if commitNum(self, name, key, lo, hi) then
+				self:ClearFocus()
+				refreshKnowledge()
+			end
+		end)
+	end
+
+	local function configurePanel(e)
+		local entry, kind = nil, nil
+		if ZSBT.ClassDB and ZSBT.ClassDB.KnowledgeEntry then
+			entry, kind = ZSBT.ClassDB.KnowledgeEntry(e)
+		end
+		local name = tostring(e.name)
+		dW._name = name
+		local ef = ZSBT.ClassDB.EntryField
+
+		-- Per-kind control set: dots expose the full cadence kit, channels
+		-- tolerance+priority, casts only enabled+budget.
+		local isDot, isChan, isCast = kind == "dot", kind == "channel", kind == "cast"
+		dW.cbNoLearn:SetShown(isDot)
+		dW.tol.lbl:SetShown(isDot or isChan); dW.tol.eb:SetShown(isDot or isChan)
+		dW.fd.lbl:SetShown(isDot); dW.fd.eb:SetShown(isDot)
+		dW.dur.lbl:SetShown(isDot); dW.dur.eb:SetShown(isDot)
+		dW.pri.lbl:SetShown(isDot or isChan); dW.pri.eb:SetShown(isDot or isChan)
+		dW.bud.lbl:SetShown(isCast); dW.bud.eb:SetShown(isCast)
+
+		if entry then
+			dW.cbEnabled:SetChecked(ef(entry, "enabled", true) ~= false)
+			dW.cbNoLearn:SetChecked(ef(entry, "noLearn", false) == true)
+			local tolDef = isChan and 0.35 or 0.45
+			dW.tol.eb:SetText(fmtNum(ef(entry, "tolerance", tolDef)))
+			dW.fd.eb:SetText(fmtNum(ef(entry, "firstTickDelay", 0)))
+			dW.dur.eb:SetText(fmtNum(ef(entry, "duration", nil)))
+			dW.pri.eb:SetText(fmtNum(ef(entry, "priority", 0)))
+			dW.bud.eb:SetText(fmtNum(ef(entry, "budget", nil)))
+		else
+			dW.cbEnabled:SetChecked(true)
+			dW.tol.eb:SetText(""); dW.fd.eb:SetText(""); dW.dur.eb:SetText("")
+			dW.pri.eb:SetText(""); dW.bud.eb:SetText("")
+		end
+
+		dW.cbEnabled:SetScript("OnClick", function(self)
+			setOverride(name, "enabled", self:GetChecked() and true or false)
+		end)
+		dW.cbNoLearn:SetScript("OnClick", function(self)
+			setOverride(name, "noLearn", self:GetChecked() and true or false)
+		end)
+		bindNum(dW.tol.eb, name, "tolerance", 0.05, 1.5)
+		bindNum(dW.fd.eb, name, "firstTickDelay", 0, 5)
+		bindNum(dW.dur.eb, name, "duration", 1, 120)
+		bindNum(dW.pri.eb, name, "priority", 0, 99)
+		bindNum(dW.bud.eb, name, "budget", 1, 20)
+
+		-- Inspection line: declared vs learned vs effective cadence — the
+		-- reason this panel exists (e.g. Immolate declared 3.0, learned 2.44).
+		local bits = {}
+		if entry and type(entry.interval) == "number" then
+			bits[#bits + 1] = ("ticks every %ss"):format(fmtNum(entry.interval))
+		end
+		local effDur = entry and ef(entry, "duration", nil)
+		if type(effDur) == "number" then
+			bits[#bits + 1] = ("lasts %ss"):format(fmtNum(effDur))
+		end
+		if entry and type(entry.school) == "number" then
+			bits[#bits + 1] = "school " .. entry.school
+		end
+		local prof = ZSBT.db and ZSBT.db.profile
+		local lp = prof and prof.learnedDotPeriods
+		if lp and entry then
+			local sids = (type(entry.ids) == "table" and entry.ids) or {}
+			-- Name-primary entries (era) may carry no ids — resolve the
+			-- canonical name through the spellbook as the fallback key.
+			if #sids == 0 then
+				local sb = ZSBT.Spellbook
+				local sid = sb and sb.IdForName and sb:IdForName(name) or nil
+				if type(sid) == "number" then sids = { sid } end
+			end
+			for _, sid in ipairs(sids) do
+				if type(lp[sid]) == "number" then
+					bits[#bits + 1] = ("learned %ss"):format(fmtNum(lp[sid]))
+					break
+				end
+			end
+		end
+		if entry and entry._taught then bits[#bits + 1] = "taught" end
+		if entry and entry._derived then bits[#bits + 1] = "derived" end
+		dW.info:SetText(#bits > 0 and table.concat(bits, "  ·  ") or "")
+	end
+
+	refreshKnowledge = function()
 		local list = (ZSBT.ClassDB and ZSBT.ClassDB.KnowledgeList)
 			and ZSBT.ClassDB.KnowledgeList() or {}
+		-- Selection survives re-sorts; drop it if the row left the list.
+		local selIdx = nil
+		if selectedKey then
+			for i, e in ipairs(list) do
+				if rowKey(e) == selectedKey then selIdx = i break end
+			end
+			if not selIdx then
+				selectedKey = nil
+				if detailPanel then detailPanel:Hide() end
+			end
+		end
 		local need = math.max(#knowledgeRows, #list)
+		local y = -4
 		for i = 1, need do
 			local row = knowledgeRows[i]
 			local e = list[i]
 			if e then
 				if not row then
-					row = shellFont(knowledgeChild, 11, COL.text, "")
-					row:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 8, -4 - (i - 1) * 14)
-					row:SetWidth(400)
-					row:SetJustifyH("LEFT")
+					row = {}
+					row.fs = shellFont(knowledgeChild, 11, COL.text, "")
+					row.fs:SetWidth(400)
+					row.fs:SetJustifyH("LEFT")
+					row.hit = CreateFrame("Button", nil, knowledgeChild)
+					row.hit:SetSize(404, 14)
+					row.hit:SetPoint("TOPLEFT", row.fs, "TOPLEFT", -4, 0)
+					local hl = row.hit:CreateTexture(nil, "HIGHLIGHT")
+					hl:SetAllPoints()
+					hl:SetColorTexture(1, 1, 1, 0.06)
+					row.hit:RegisterForClicks("LeftButtonUp")
+					row.hit:SetScript("OnClick", function()
+						selectedKey = (selectedKey == row._key) and nil or row._key
+						if selectedKey then ensureDetailPanel() end
+						refreshKnowledge()
+					end)
 					knowledgeRows[i] = row
 				end
+				row._key = rowKey(e)
+				local clickable = (e.kind == "DoT" or e.kind == "Channel" or e.kind == "Cast")
+				row.hit:SetShown(clickable)
+				row.fs:ClearAllPoints()
+				row.fs:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 8, y)
+				y = y - 14
 				local ids = ""
 				if type(e.ids) == "table" and #e.ids > 0 then
 					local parts = {}
@@ -804,15 +1105,27 @@ local function buildClassPage(pf)
 					nameText = ("|cff%02x%02x%02x%s|r")
 						:format(c.r * 255, c.g * 255, c.b * 255, nameText)
 				end
-				row:SetText(("|cFF888888%s|r %s%s%s")
-					:format(tostring(e.kind), nameText, ids,
+				local marker = ""
+				if clickable then
+					marker = (selIdx == i) and "|cFFFFD100-|r " or "|cFF666666+|r "
+				end
+				row.fs:SetText(("%s|cFF888888%s|r %s%s%s")
+					:format(marker, tostring(e.kind), nameText, ids,
 						e.extra and (" - " .. tostring(e.extra)) or ""))
-				row:Show()
+				row.fs:Show()
+				if selIdx == i and detailPanel then
+					detailPanel:ClearAllPoints()
+					detailPanel:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 12, y)
+					detailPanel:Show()
+					y = y - DETAIL_H - 4
+				end
 			elseif row then
-				row:Hide()
+				row.fs:Hide()
+				row.hit:Hide()
 			end
 		end
-		knowledgeChild:SetHeight(math.max(1, 10 + #list * 14))
+		if selIdx and detailPanel then configurePanel(list[selIdx]) end
+		knowledgeChild:SetHeight(math.max(1, 10 - y))
 	end
 
 	--------------------------------------------------------------------

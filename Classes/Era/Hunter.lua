@@ -28,19 +28,24 @@ mod.dotCadenceDisambig = true
 -- appropriate kit and grows as new spells/ranks are learned.
 mod.bookScopedKnowledge = true
 
+-- Durations verified against the Forever beta client records
+-- (thewowdb.com, build 1.60.1.70532).
 mod.dots = {
-	-- Serpent Sting: nature on Camelot per its spell catalog (3s ticks,
-	-- 15s) — classic school holds here. travels = its first tick lags
-	-- the shot flight.
-	{ names = { "Serpent Sting" },                    school = 8, interval = 3 },
-	-- Black Arrow (survival, high level): shadow, 2s ticks, 30s.
-	{ names = { "Black Arrow" },                      school = 32, interval = 2 },
-	-- Lacerate (incl. Forever rank 1299332): physical bleed, 3s, 21s.
-	{ names = { "Lacerate" },                         school = 1, interval = 3 },
-	-- Immolation Trap dot: fire ticks after trigger (classic 3s/15s;
-	-- Camelot cadence unverified — flag provisional).
+	-- Serpent Sting (r9 25295): nature, 15s / 3s — era-canonical.
+	-- firstTickDelay: the sting rides the shot's missile — the whole
+	-- tick series is offset by flight time (~0.5s at range), which would
+	-- otherwise sit past the phase-jitter bound and rejCadence.
+	{ names = { "Serpent Sting" },                    school = 8, interval = 3, duration = 15, firstTickDelay = 0.5 },
+	-- Black Arrow on Forever is the SoD-style version (3674): shadow,
+	-- 30s / 2s ticks, plus a slow + mana-leech aura.
+	{ names = { "Black Arrow" },                      school = 32, interval = 2, duration = 30 },
+	-- Lacerate (incl. Forever rank 1299332): physical bleed, 21s / 3s —
+	-- Forever retuned it longer than SoD's 15s.
+	{ names = { "Lacerate" },                         school = 1, interval = 3, duration = 21 },
+	-- Immolation Trap r5 (14305): the trap's burn dot is 15s fire —
+	-- ticks at the era 3s cadence.
 	{ names = { "Immolation Trap Effect", "Immolation Trap" },
-	                                                    school = 4, interval = 3 },
+	                                                    school = 4, interval = 3, duration = 15 },
 }
 
 mod.channels = {

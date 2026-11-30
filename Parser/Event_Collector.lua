@@ -1299,6 +1299,12 @@ end
 local function boundedDotPeriod(self, spellId, entry)
 	entry = entry or dotEntryForSpellId(spellId)
 	local decl, trusted = dotTickInterval(spellId, entry)
+	-- noLearn: per-entry opt-out of learned periods (poisoned learner or
+	-- a spell whose cadence must never self-modify).
+	if entry and ZSBT.ClassDB
+		and ZSBT.ClassDB.EntryField(entry, "noLearn", false) == true then
+		return decl
+	end
 	local st = self._dotTickState
 	local rec = type(st) == "table" and st[spellId] or nil
 	local prof = ZSBT.db and ZSBT.db.profile
@@ -1347,8 +1353,12 @@ local function dotCadenceOk(self, t, spellId)
 	-- it cannot be used for this).
 	local appliedAt = self._dotAppliedAt and self._dotAppliedAt[spellId]
 	if type(appliedAt) == "number" then
+		-- firstTickDelay shifts the whole first-tick window: travel or
+		-- application lag moves tick 1 off the cast stamp by the offset.
+		local fd = (entry and ZSBT.ClassDB
+			and ZSBT.ClassDB.EntryField(entry, "firstTickDelay", nil)) or 0
 		local dt = t - appliedAt
-		if dt >= (iv * 0.4) and dt <= (iv * 3.0) then
+		if dt >= (fd + iv * 0.4) and dt <= (fd + iv * 3.0) then
 			st[spellId] = { lastAt = t }
 			return true
 		end
@@ -1372,13 +1382,32 @@ local function dotCadencePredict(self, t, spellId, appliedAtOverride)
 	-- Learned period refines the declared interval within a sanity band —
 	-- never replaces it (boundedDotPeriod rejects poisoned values).
 	local iv = boundedDotPeriod(self, spellId, entry)
+	-- Per-entry tuning overrides (module field or profile override):
+	-- tolerance = phase-window half-width; firstTickDelay shifts the
+	-- cast anchor (travel/application lag); duration bounds candidacy.
 	local jitter = 0.45
+	local fd = 0
+	local dur = nil
+	if entry and ZSBT.ClassDB then
+		jitter = ZSBT.ClassDB.EntryField(entry, "tolerance", 0.45) or 0.45
+		fd = ZSBT.ClassDB.EntryField(entry, "firstTickDelay", 0) or 0
+		dur = ZSBT.ClassDB.EntryField(entry, "duration", nil)
+	end
 	-- Three timing anchors, any is sufficient: phase-lock from the cast
 	-- (per-target when a name key exists), OR distance from the last
 	-- confirmed tick, OR the predicted next beat — each real tick
 	-- re-locks the schedule instead of letting drift accumulate.
 	local appliedAt = appliedAtOverride
 		or (self._dotAppliedAt and self._dotAppliedAt[spellId])
+	if type(appliedAt) == "number" then
+		appliedAt = appliedAt + fd
+		-- Declared aura length is a hard expiry: past appliedAt+duration
+		-- (plus slack for one trailing tick) the dot cannot own a wound
+		-- even if the stale anchor's phase happens to line up.
+		if type(dur) == "number" and t > appliedAt + dur * 1.1 + iv then
+			return false
+		end
+	end
 	if type(appliedAt) == "number" and t >= appliedAt then
 		local phase = (t - appliedAt) % iv
 		if phase <= jitter or phase >= (iv - jitter) then
@@ -1867,8 +1896,12 @@ local function resolveOffTargetChannel(self, t, school)
 		local anchor = (type(ch.lastTickAt) == "number" and ch.lastTickAt > 0 and ch.lastTickAt)
 			or (type(ch.startedAt) == "number" and ch.startedAt)
 		if anchor then
+			-- Per-entry phase-window override (module field or profile
+			-- override); same knob as the dot cadence predictor.
+			local jw = (ZSBT.ClassDB
+				and ZSBT.ClassDB.EntryField(ent, "tolerance", nil)) or 0.35
 			local phase = (t - anchor) % iv
-			if math.min(phase, iv - phase) > 0.35 then return nil end
+			if math.min(phase, iv - phase) > jw then return nil end
 		end
 	end
 	return ch.spellId
@@ -2413,6 +2446,10 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 	-- claim. Keep the better score.
 	local entIdx = self._disambigEntIdx
 	if entIdx then wipe(entIdx) else entIdx = {} ; self._disambigEntIdx = entIdx end
+	-- Parallel entry table: the priority tiebreak reads knobs off the
+	-- entry, not the sid (rank variants share one entry's precedence).
+	local ents = self._disambigEnts
+	if ents then wipe(ents) else ents = {} ; self._disambigEnts = ents end
 	local debuffPick, debuffCount = nil, 0
 	local function addCand(sid, entry, sc, debOk)
 		local prev = entry and entIdx[entry] or nil
@@ -2427,6 +2464,7 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 		count = count + 1
 		pool[count] = sid
 		scores[count] = sc
+		ents[count] = entry
 		if entry then entIdx[entry] = count end
 		if debOk then
 			debuffPick = sid
@@ -2688,6 +2726,22 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 		end
 		if ret == nil and debuffCount == 1 then
 			ret, retWhy = debuffPick, "debuff"
+		end
+		-- Declared precedence: when evidence ties, the entry with the
+		-- highest unique `priority` claims instead of abstaining. This is
+		-- the one knob that can misname — an authored "when in doubt,
+		-- guess this" — so equal top priorities still abstain, the line
+		-- veto below still suppresses it, and a priority pick never
+		-- teaches (retWhy is not in the teach list).
+		if ret == nil then
+			local pBest, pSid, pTie = 0, nil, false
+			for i = 1, count do
+				local p = (ents[i] and ZSBT.ClassDB
+					and ZSBT.ClassDB.EntryField(ents[i], "priority", nil)) or 0
+				if p > pBest then pBest, pSid, pTie = p, pool[i], false
+				elseif p == pBest and p > 0 then pTie = true end
+			end
+			if pBest > 0 and not pTie then ret, retWhy = pSid, "priority" end
 		end
 		-- Typed-line veto: a MINE-sourced direct/melee line near the wound
 		-- with no tick line is counter-evidence — suppress a weak pick

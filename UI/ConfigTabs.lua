@@ -6051,8 +6051,10 @@ function ZSBT.BuildTab_ScrollAreas()
                 func     = function()
                     if ZSBT.TestScrollAreaCrit then
                         local areaToTest = selectedScrollArea
-                        local oc = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.outgoing and ZSBT.db.profile.outgoing.crits
-                        if oc and oc.enabled == true and type(oc.scrollArea) == "string" and oc.scrollArea ~= "" then
+                        local prof = ZSBT.db and ZSBT.db.profile
+                        local forceInline = prof and prof.general and prof.general.forceCritsInline == true
+                        local oc = prof and prof.outgoing and prof.outgoing.crits
+                        if (not forceInline) and oc and oc.enabled == true and type(oc.scrollArea) == "string" and oc.scrollArea ~= "" then
                             areaToTest = oc.scrollArea
                         end
                         ZSBT.TestScrollAreaCrit(areaToTest)

@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.1.3
+
+### Added
+- **Forever DoT durations, verified against the Camelot beta client** (`Classes/Era/`): `duration` declared on every real periodic aura — Warlock Corruption 18s, Bane of Agony 24s, Bane of Doom 60s, Siphon Life 30s, Immolate 15s; Priest SW:Pain 18s, Devouring Plague 24s, Holy Fire 10s; Hunter Serpent Sting 15s (+ `firstTickDelay = 0.5` for missile flight), Black Arrow 30s, Lacerate 21s, Immolation Trap 15s; Warrior Rend 21s, Deep Wound 12s. All values are the max-rank bound (lower ranks expire earlier, never earlier-than-declared). Durations are now the hard expiry in the dot-cadence predictor, and they appear in the Class-page panel info line.
+- **Removed three misdeclared entries** verified absent or non-periodic on Forever: **Haunt** (exists as sid 403501 but is a direct hit + damage-amplifier aura — not periodic, could let foreign ticks claim the name), **Unstable Affliction** and **Seed of Corruption** (TBC spells, not in Forever's spell lists), **Vampiric Touch** (likewise absent — priest's 44 new spells contain no VT).
+
+### Fixed
+- **Crit overlap** — Pow crits were overlapping because two ZSBT-added anti-overlap layers fought the MSBT-style restack: the init scatter plus `AE_ReRollCenteredPosition` overwrote the restack's unique-Y positions with a font-size-only distance check that ignores text width. Scatter removed, ReRoll gated out for Pow, and the render-time Y clamp removed so deep stacks overflow rather than collapse onto the edge. Pow separation is now structural — fixed column, unique Y per event — matching the reference.
+- **Crits rendering outside the scroll area** — shared-area crits were drawn on a separate parent shifted ±40px and ~36px down from the area, producing a second overlapping column that hung past the unlock rectangle (default areas are only 100px wide). The shift is removed; crits render in the stream's own column like MSBT sticky events.
+- **Crits spawning above the area with scroll direction Down** — centered styles anchored at `TOP*` received `positionY` unconverted, placing text `scrollHeight/2` *above* the frame top; `positionX` was also never set for `TOP*` anchors, shifting crits left by half the area width. The `TOP`→downward-negative Y conversion (already used by scroll styles) now applies to centered styles, and init recognizes `TOP*` anchors.
+- **Test Crit buttons now honor real configuration** — test crits were generic: no sticky/jiggle flags, `general.critFont` only, ignoring per-stream crit conf and `forceCritsInline`. They now use `BuildCritMeta` + the same `stickyCrit`/`stickyJiggle`/`stickyScale`/`critRouted` fields the probes set, so what the button shows is what combat produces.
+- **Class-page accordion never opening** — the row's click handler read the key off the button instead of the row wrapper, so no detail panel could expand. Tunable rows now show `+`/`-` markers.
+- **Config window could grow past the screen and strand the resize grip** — `SetResizeBounds` had no maximum; resize and restored size now clamp to the display.
+- **Detail-panel tooltips** — rewritten in plain English, word-wrapped manually (GameTooltip's wrap flag silently fails without a preset width), clamped to screen, and all lines pinned to the body font so the header line isn't oversized (restored on hide to avoid leaking the smaller font to other addons' tooltips).
+
 ## 4.1.2
 
 ### Added

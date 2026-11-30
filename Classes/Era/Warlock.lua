@@ -28,25 +28,28 @@ mod.dotCadenceDisambig = true
 -- appropriate kit and grows as new spells/ranks are learned.
 mod.bookScopedKnowledge = true
 
+-- Durations/intervals verified against the Forever beta client records
+-- (thewowdb.com, build 1.60.1.70532). duration is the max-rank value —
+-- lower ranks expire earlier, so the declared bound never fires early.
 mod.dots = {
-	{ names = { "Corruption" },          school = 32, interval = 3 },
-	-- Forever uses the Cataclysm curse names: Bane of Agony (980),
-	-- Bane of Doom — keep the classic aliases for name-primary match.
+	-- Corruption is rank-varying on Forever (r1 12s … r7 18s).
+	{ names = { "Corruption" },          school = 32, interval = 3, duration = 18 },
 	-- Forever uses the Cataclysm curse names (verified from the live
 	-- spellbook dump): lead with them so the knowledge pane shows the
 	-- names this client actually uses; classic names stay as match aliases.
-	{ names = { "Bane of Agony", "Curse of Agony" }, school = 32, interval = 2 },
-	{ names = { "Bane of Doom", "Curse of Doom" },   school = 32, interval = 60 },
+	{ names = { "Bane of Agony", "Curse of Agony" }, school = 32, interval = 2, duration = 24 },
+	{ names = { "Bane of Doom", "Curse of Doom" },   school = 32, interval = 60, duration = 60 },
 	-- drains: the tick damages the target AND heals the caster — a heal
 	-- line co-timed with the wound is the client's own proof this entry
 	-- fired (splits it from Corruption, which shares school+interval).
-	{ names = { "Siphon Life" },         school = 32, interval = 3, drains = true },
-	{ names = { "Immolate" },            school = 4,  interval = 3 },
-	-- Later-era additions: harmless if Forever lacks them (name match
-	-- only fires on a real cast), correct if a custom build has them.
-	{ names = { "Unstable Affliction" }, school = 32, interval = 3 },
-	{ names = { "Seed of Corruption" },  school = 32 },
-	{ names = { "Haunt" },               school = 32, interval = 3 },
+	{ names = { "Siphon Life" },         school = 32, interval = 3, drains = true, duration = 30 },
+	{ names = { "Immolate" },            school = 4,  interval = 3, duration = 15 },
+	-- Verified ABSENT on Forever (warlock changes list: 204 changed,
+	-- 9 new, none of these): Unstable Affliction, Seed of Corruption.
+	-- Haunt (403501) exists but is NOT periodic on Forever — a direct
+	-- hit plus a 12s damage-amplifier debuff, no periodic aura. Kept out
+	-- of mod.dots: the cast names its own wound, and a dot record would
+	-- let foreign shadow ticks claim "Haunt".
 }
 
 mod.channels = {

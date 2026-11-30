@@ -258,6 +258,80 @@ local function taughtEntry(spellId)
 	return nil
 end
 
+-- Per-spell tuning overrides: profile.classModule.spellOverrides[name]
+-- merges over module defaults — author data stays in the module file,
+-- user tweaks live in the profile. Keyed by the entry's canonical name
+-- (names[1]) so every rank of a spell shares one override row.
+local function overrideTable(name)
+	local prof = ZSBT.db and ZSBT.db.profile
+	local cm = prof and prof.classModule
+	local ov = cm and cm.spellOverrides
+	if type(name) == "string" and type(ov) == "table" then
+		return ov[name]
+	end
+	return nil
+end
+
+-- Entry field resolution: profile override > module entry > default.
+function ClassDB.EntryField(entry, key, default)
+	if type(entry) ~= "table" then return default end
+	local name = entry._canon
+		or (type(entry.names) == "table" and entry.names[1])
+	local ov = name and overrideTable(name) or nil
+	if ov and ov[key] ~= nil then return ov[key] end
+	if entry[key] ~= nil then return entry[key] end
+	return default
+end
+
+-- Same precedence for name-keyed map rows (castBudgetNames etc.) where
+-- no entry table exists — the map key IS the override name.
+function ClassDB.NameField(name, key, default)
+	local ov = type(name) == "string" and overrideTable(name) or nil
+	if ov and ov[key] ~= nil then return ov[key] end
+	return default
+end
+
+-- Kill-switch read: module author or profile may set enabled = false;
+-- a disabled entry resolves as if it were never declared.
+function ClassDB.EntryEnabled(entry)
+	if type(entry) ~= "table" then return true end
+	return ClassDB.EntryField(entry, "enabled", true) ~= false
+end
+
+function ClassDB.NameEnabled(name)
+	return ClassDB.NameField(name, "enabled", true) ~= false
+end
+
+-- Resolve a KnowledgeList row back to its module entry + kind so the
+-- Class page binds tuning controls to real data, not display strings.
+function ClassDB.KnowledgeEntry(row)
+	local mod = ClassDB.ActiveModule()
+	if not mod or type(row) ~= "table" then return nil, nil end
+	local function findIn(t)
+		for _, e in ipairs(t or {}) do
+			for _, n in ipairs(e.names or {}) do
+				if n == row.name then return e end
+			end
+		end
+		return nil
+	end
+	if row.kind == "DoT" then
+		local e = findIn(mod.dots)
+		if e then return e, "dot" end
+	elseif row.kind == "Channel" then
+		local e = findIn(mod.channels)
+		if e then return e, "channel" end
+	elseif row.kind == "Cast" then
+		local sid = type(row.ids) == "table" and row.ids[1] or nil
+		local budget = (sid and mod.castBudget and mod.castBudget[sid])
+			or (mod.castBudgetNames and mod.castBudgetNames[row.name])
+		if budget ~= nil then
+			return { names = { row.name }, _canon = row.name, budget = budget }, "cast"
+		end
+	end
+	return nil, nil
+end
+
 -- Best-effort role inference from the spell's description text — the API
 -- exposes no periodic/channel flags on a spellId, so the localized
 -- tooltip string is the only signal. Heuristic: the Class page keeps
@@ -366,6 +440,17 @@ function ClassDB.KnowledgeList()
 				name = nameOf(sid),
 				ids = { sid },
 				school = sidSchool(sid),
+				extra = "x" .. tostring(budget),
+			}
+		end
+	end
+	-- Name-keyed cleave budgets (era modules): sidless rows resolve by
+	-- canonical name, same book-scope check as the dot/channel lists.
+	for name, budget in pairs(mod.castBudgetNames or {}) do
+		if bookHasNames({ name }) then
+			out[#out + 1] = {
+				kind = "Cast",
+				name = name,
 				extra = "x" .. tostring(budget),
 			}
 		end
@@ -550,7 +635,7 @@ function ClassDB.DotEntry(spellId)
 			school = te.school,
 			_taught = true,
 		}
-		return te._dotEntry
+		return ClassDB.EntryEnabled(te._dotEntry) and te._dotEntry or nil
 	end
 	local mod = ClassDB.ActiveModule()
 	if mod and mod.dots then
@@ -563,10 +648,10 @@ function ClassDB.DotEntry(spellId)
 				sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
 			end
 			local e = mod._dotNames[sn]
-			if e then return e end
+			if e then return ClassDB.EntryEnabled(e) and e or nil end
 		end
 		local e = mod._dotIds[spellId]
-		if e then return e end
+		if e then return ClassDB.EntryEnabled(e) and e or nil end
 	end
 	-- Spellbook-derived fallback: the spell is in the player's current
 	-- book and its description parsed as periodic, so seed it like a
@@ -582,7 +667,7 @@ function ClassDB.DotEntry(spellId)
 			interval = rec.interval,
 			_derived = true,
 		}
-		return rec._dotEntry
+		return ClassDB.EntryEnabled(rec._dotEntry) and rec._dotEntry or nil
 	end
 	-- Learned-proc fallback: UNIT_AURA observed our own periodic debuff
 	-- land on an enemy (trinket/enchant/set procs — no class cast to
@@ -740,7 +825,7 @@ function ClassDB.ChannelMatch(spellId)
 			tickMin = tonumber(te.tickMin) or 0.4,
 			_taught = true,
 		}
-		return te._chan
+		return ClassDB.EntryEnabled(te._chan) and te._chan or nil
 	end
 	local mod = ClassDB.ActiveModule()
 	if mod and mod.channels then
@@ -751,10 +836,10 @@ function ClassDB.ChannelMatch(spellId)
 				sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
 			end
 			local c = mod._chanNames[sn]
-			if c then return c end
+			if c then return ClassDB.EntryEnabled(c) and c or nil end
 		end
 		local c = mod._chanIds[spellId]
-		if c then return c end
+		if c then return ClassDB.EntryEnabled(c) and c or nil end
 	end
 	-- Spellbook-derived fallback, same as DotEntry: a spell in the
 	-- current book that parses as channeled opens a tick window even
@@ -779,7 +864,7 @@ function ClassDB.ChannelMatch(spellId)
 				_derived = true,
 			}
 		end
-		return rec._chan
+		return ClassDB.EntryEnabled(rec._chan) and rec._chan or nil
 	end
 	return nil
 end
@@ -973,24 +1058,41 @@ end
 function ClassDB.CastBudget(spellId)
 	local te = taughtEntry(spellId)
 	if te and te.role == "cast" then
+		if not ClassDB.NameEnabled(te.name) then return nil end
 		local b = tonumber(te.budget)
+		b = ClassDB.NameField(te.name, "budget", b)
 		if b and b >= 1 then return math.floor(b) end
 		return 1
 	end
 	local mod = ClassDB.ActiveModule()
+	local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+	if type(sn) == "string" and sn ~= "" and sn:find("(", 1, true) then
+		sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+	else
+		sn = nil
+	end
 	if mod and mod.castBudget then
 		local b = mod.castBudget[spellId]
-		if b ~= nil then return b end
+		if b ~= nil then
+			-- Sid-keyed rows still honor the per-name kill switch and
+			-- budget override: the override name is the spell's canonical
+			-- (rank-stripped) name.
+			if sn then
+				if not ClassDB.NameEnabled(sn) then return nil end
+				b = ClassDB.NameField(sn, "budget", b)
+			end
+			return b
+		end
 	end
 	-- Name-keyed budgets (era modules: rank sids are not knowable at
 	-- author time, so cleave-eligible casts declare by name).
 	if mod and type(mod.castBudgetNames) == "table" then
-		local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
-		if type(sn) == "string" and sn ~= "" then
-			if sn:find("(", 1, true) then
-				sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+		if sn then
+			local b = mod.castBudgetNames[sn]
+			if b ~= nil then
+				if not ClassDB.NameEnabled(sn) then return nil end
+				return ClassDB.NameField(sn, "budget", b)
 			end
-			return mod.castBudgetNames[sn]
 		end
 	end
 	return nil

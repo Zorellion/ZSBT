@@ -32,15 +32,17 @@ mod.dotCadenceDisambig = true
 -- appropriate kit and grows as new spells/ranks are learned.
 mod.bookScopedKnowledge = true
 
+-- Durations verified against the Forever beta client records
+-- (thewowdb.com, build 1.60.1.70532).
 mod.dots = {
-	-- Rend bleeds every ~3s (log-measured, matches the 9–21s rank
-	-- durations). Deep Wound is the Arms-talent crit bleed (singular
-	-- name on Camelot; the aura rows log AURA_APPLIED so aura-poll can
-	-- scope it). Both are school 1 with the same cadence — same-school
-	-- same-interval collisions stay generic by design, honest rather
-	-- than misnamed.
-	{ names = { "Rend" },                        school = 1, interval = 3 },
-	{ names = { "Deep Wound", "Deep Wounds" },   school = 1, interval = 3 },
+	-- Rend r7 (11574): 21s / 3s ticks — Forever retuned it longer than
+	-- era's 9–15s; 21 is the max-rank bound. Deep Wound is the
+	-- Arms-talent crit bleed (singular name on Camelot; the aura rows
+	-- log AURA_APPLIED so aura-poll can scope it) — 12s. Both are
+	-- school 1 with the same cadence — same-school same-interval
+	-- collisions stay generic by design, honest rather than misnamed.
+	{ names = { "Rend" },                        school = 1, interval = 3, duration = 21 },
+	{ names = { "Deep Wound", "Deep Wounds" },   school = 1, interval = 3, duration = 12 },
 }
 
 -- Next-swing strikes. Queuing one emits an EMPTY damage report at the

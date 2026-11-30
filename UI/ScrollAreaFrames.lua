@@ -470,12 +470,12 @@ local function AE_InitStraight(newDisplayEvent, activeDisplayEvents, direction)
 	newDisplayEvent.scrollTime = newDisplayEvent.scrollHeight * AE_MOVEMENT_SPEED
 
 	local anchorPoint = newDisplayEvent.anchorPoint
-	if anchorPoint == "BOTTOMLEFT" then
+	if anchorPoint == "BOTTOMLEFT" or anchorPoint == "TOPLEFT" then
 		newDisplayEvent.positionX = 0
-	elseif anchorPoint == "BOTTOM" then
-		newDisplayEvent.positionX = newDisplayEvent.scrollWidth / 2
-	elseif anchorPoint == "BOTTOMRIGHT" then
+	elseif anchorPoint == "BOTTOMRIGHT" or anchorPoint == "TOPRIGHT" then
 		newDisplayEvent.positionX = newDisplayEvent.scrollWidth
+	else
+		newDisplayEvent.positionX = newDisplayEvent.scrollWidth / 2
 	end
 
 	local numActiveAnimations = #activeDisplayEvents
@@ -591,22 +591,18 @@ local function AE_InitPow(newDisplayEvent, activeDisplayEvents, direction)
 	newDisplayEvent.animationHandler = wantJiggle and AE_AnimatePowJiggle or AE_AnimatePowNormal
 
 	local anchorPoint = newDisplayEvent.anchorPoint
-	if anchorPoint == "BOTTOMLEFT" then
+	if anchorPoint == "BOTTOMLEFT" or anchorPoint == "TOPLEFT" then
 		newDisplayEvent.positionX = 0
-	elseif anchorPoint == "BOTTOM" then
-		newDisplayEvent.positionX = newDisplayEvent.scrollWidth / 2
-	elseif anchorPoint == "BOTTOMRIGHT" then
+	elseif anchorPoint == "BOTTOMRIGHT" or anchorPoint == "TOPRIGHT" then
 		newDisplayEvent.positionX = newDisplayEvent.scrollWidth
+	else
+		newDisplayEvent.positionX = newDisplayEvent.scrollWidth / 2
 	end
 	newDisplayEvent.positionY = newDisplayEvent.scrollHeight / 2
 
-	-- Randomized seed inside the area to reduce overlap (requested behavior).
-	-- Keep the range conservative so it still "feels" like reference Pow.
-	local rx = (math.random() * 2.0 - 1.0) * (newDisplayEvent.scrollWidth * 0.25)
-	local ry = (math.random() * 2.0 - 1.0) * (newDisplayEvent.scrollHeight * 0.20)
-	newDisplayEvent.positionX = newDisplayEvent.positionX + rx
-	newDisplayEvent.positionY = newDisplayEvent.positionY + ry
-
+	-- reference-exact: no random scatter. Every Pow event shares the anchor
+	-- column and the re-stack below is the sole separation mechanism —
+	-- unique Y per event makes overlap impossible by construction.
 	newDisplayEvent.originalPositionX = newDisplayEvent.positionX
 	newDisplayEvent.originalPositionY = newDisplayEvent.positionY
 	newDisplayEvent.timeLastJiggled = 0
@@ -1101,20 +1097,13 @@ local function AE_UpdateEvent(ev, dt)
 		xOff2 = (ev.positionX or 0) - AE_AnchorOriginX(ev)
 		yOff2 = ev.positionY or 0
 		local maxX = ev.scrollWidth or ev.areaW or 0
-		local maxY = ev.scrollHeight or ev.areaH or 0
 		if type(xOff2) == "number" then
 			if xOff2 > maxX then xOff2 = maxX elseif xOff2 < -maxX then xOff2 = -maxX end
 		end
-		if type(yOff2) == "number" then
-			local ap = ev.anchorPoint
-			if type(ap) == "string" and ap:sub(1, 3) == "TOP" then
-				if yOff2 > 0 then yOff2 = 0 end
-				if yOff2 < -maxY then yOff2 = -maxY end
-			else
-				if yOff2 < 0 then yOff2 = 0 end
-				if yOff2 > maxY then yOff2 = maxY end
-			end
-		end
+		-- No Y clamp: the re-stack may legitimately push a deep crit stack
+		-- past the frame edges (reference does the same). Clamping Y here
+		-- collapses every overflowed event onto the same edge line —
+		-- recreating the overlap the stack exists to prevent.
 		local fadePercent = ev.fadePercent or AE_DEFAULT_FADE_PERCENT
 		if progress >= fadePercent then
 			ev.alpha = (1 - progress) / (1 - fadePercent)
@@ -1868,7 +1857,16 @@ local function AE_UpdateEvent(ev, dt)
 		placedY = ev.staticSlotY + (yOff2 or 0)
 		ev.fs:SetPoint(ev.staticPoint, ev.parent, ev.staticPoint, placedX, placedY)
 	elseif styleId == "Pow" or styleId == "Slam" or styleId == "Shockwave" or styleId == "Ignite" or styleId == "Chromatic" or styleId == "Stomp" or styleId == "ScreenPunch" or styleId == "Shatter" or styleId == "Afterimage" or styleId == "Rumble" or styleId == "Flip" or styleId == "SlideLeft" or styleId == "DropSlam" then
-		-- reference Pow uses the scroll area's anchorPoint.
+		-- reference Pow uses the scroll area's anchorPoint. Centered-style
+		-- yOff2 is in [0..scrollHeight] space measured from the bottom — for
+		-- TOP* anchors (Down scrolling) a positive offset would place the
+		-- text above the frame, so convert to a downward-negative offset,
+		-- same as the scroll-style branch below.
+		if type(point) == "string" and point:sub(1, 3) == "TOP" then
+			local sh = ev.scrollHeight or ev.areaH or 0
+			yOff2 = (yOff2 or 0) - sh
+			placedY = yOff2
+		end
 		ev.fs:SetPoint(point, ev.parent, point, xOff2, yOff2)
 	else
 		local yPlaced = laneOff + yOff2
@@ -2206,7 +2204,10 @@ function AnimEngine:Enqueue(areaKey, ev)
 			end
 		end
 		AE_InitPow(ev, active, direction)
-		AE_ReRollCenteredPosition(ev, events)
+		-- No AE_ReRollCenteredPosition for Pow: the re-stack already
+		-- guarantees a unique Y per event (reference behavior). Re-rolling
+		-- would overwrite it with a center-band scatter whose fontSize-only
+		-- distance check ignores text width — the overlap that prompted this.
 		ev.scrollTime = (ev.scrollTime or 0) / ev.animationSpeed
 	end
 
@@ -2880,6 +2881,10 @@ function ZSBT.TestScrollArea(areaName)
     end
 end
 
+-- Forward declaration: BuildCritMeta is defined after TestScrollAreaCrit
+-- but called inside it (click-time, so the upvalue is already bound).
+local BuildCritMeta
+
 ------------------------------------------------------------------------
 -- TestScrollAreaCrit: Fire crit test events into the named scroll area.
 -- Uses the crit font settings for the "Pow" sticky animation.
@@ -2908,32 +2913,29 @@ function ZSBT.TestScrollAreaCrit(areaName)
     local dirMult = (area.direction == "Down") and -1 or 1
     local duration = 2.0 / (area.animSpeed or 1.0)
 
-    -- Resolve crit font settings
-    local critMeta = { isCrit = true }
+    -- Resolve crit settings through the same helpers the real emit path
+    -- uses: stream-aware font/anim resolution plus the configured sticky,
+    -- jiggle and routing flags (Core/Outgoing_Probe). The test must
+    -- exercise the same animation handler combat crits get.
     local profile = ZSBT.db and ZSBT.db.profile
-    if profile and profile.general and profile.general.critFont then
-        local critConf = profile.general.critFont
-        local general = (profile.general and profile.general.font) or {}
-        local faceKey = critConf.face or general.face or L["Friz Quadrata TT"]
-        local LSM = LibStub("LibSharedMedia-3.0", true)
-        if LSM and faceKey then
-            local fetched = LSM:Fetch("font", faceKey)
-            if fetched then critMeta.critFace = fetched end
-        end
-        if critConf.useScale == true then
-            critMeta.critSize = nil
-        else
-            critMeta.critSize = tonumber(critConf.size) or 28
-        end
-        local outKey = critConf.outline or "Thick"
-        critMeta.critOutline = ZSBT.OUTLINE_STYLES and ZSBT.OUTLINE_STYLES[outKey] or "THICKOUTLINE"
-        critMeta.critScale = tonumber(critConf.scale) or 1.5
-		critMeta.critAnim = critConf.anim
-    else
-        critMeta.critSize = 28
-        critMeta.critOutline = "THICKOUTLINE"
-        critMeta.critScale = 1.5
-		critMeta.critAnim = "Pow"
+    local forceInline = profile and profile.general and profile.general.forceCritsInline == true
+    local critMeta = BuildCritMeta("outgoing")
+    local oc = profile and profile.outgoing and profile.outgoing.crits
+    if (not forceInline) and oc and oc.enabled == true and type(oc.scrollArea) == "string" and oc.scrollArea ~= "" then
+        critMeta.critRouted = true
+    end
+    if oc and oc.sticky ~= false then
+        critMeta.stickyCrit = true
+        critMeta.stickyJiggle = (oc.stickyJiggle ~= false)
+        critMeta.stickyScale = 1.12
+        critMeta.stickyDurationMult = 1.25
+    end
+    if forceInline then
+        -- Mirrors Display_Decide: inline crits ride the scroll path and
+        -- lose the sticky flag (stickyScale stays, same as the real path).
+        critMeta.critAnim = "Area"
+        critMeta.stickyCrit = nil
+        critMeta.stickyJiggle = nil
     end
 
     local mockCrits = {
@@ -2950,7 +2952,7 @@ function ZSBT.TestScrollAreaCrit(areaName)
     end
 end
 
-local function BuildCritMeta(stream)
+BuildCritMeta = function(stream)
 	local critMeta = { isCrit = true }
 	if type(stream) == "string" and stream ~= "" then
 		critMeta.stream = stream
@@ -3031,6 +3033,40 @@ local function BuildCritMeta(stream)
 	return critMeta
 end
 
+-- Mirror the real incoming emit path (Core/Incoming_Probe): resolve the
+-- kind-override crit conf (critHealing/critDamage) over incoming.crits,
+-- apply its routing first, then carry the configured sticky/jiggle flags.
+local function ResolveIncomingCritConf(kind)
+	local incomingProf = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.incoming
+	local baseCritConf = incomingProf and incomingProf.crits
+	local override = nil
+	if incomingProf then
+		if kind == "heal" and type(incomingProf.critHealing) == "table" and incomingProf.critHealing.enabled == true then
+			override = incomingProf.critHealing
+		elseif kind ~= "heal" and type(incomingProf.critDamage) == "table" and incomingProf.critDamage.enabled == true then
+			override = incomingProf.critDamage
+		end
+	end
+	return override or baseCritConf, incomingProf
+end
+
+local function ApplyResolvedCritMeta(critMeta, resolved, conf)
+	if resolved and resolved.enabled == true then
+		if resolved.sticky ~= false then
+			critMeta.stickyCrit = true
+			critMeta.stickyJiggle = (resolved.stickyJiggle ~= false)
+			critMeta.stickyScale = 1.12
+			critMeta.stickyDurationMult = 1.25
+		end
+		if type(resolved.scrollArea) == "string" and resolved.scrollArea ~= "" then
+			critMeta.critRouted = true
+		end
+	end
+	if not critMeta.critRouted and conf and type(conf.critScrollArea) == "string" and conf.critScrollArea ~= "" then
+		critMeta.critRouted = true
+	end
+end
+
 function ZSBT.TestIncomingHealCrit()
 	if not isUnlocked then
 		Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
@@ -3038,8 +3074,16 @@ function ZSBT.TestIncomingHealCrit()
 	end
 	local prof = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.incoming
 	local conf = prof and prof.healing
-	local areaName = (conf and (conf.critScrollArea or conf.scrollArea)) or "Incoming"
-	if type(areaName) ~= "string" or areaName == "" then areaName = "Incoming" end
+	local resolved = ResolveIncomingCritConf("heal")
+	local forceInline = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general and ZSBT.db.profile.general.forceCritsInline == true
+	local areaName = "Incoming"
+	if (not forceInline) and resolved and resolved.enabled == true and type(resolved.scrollArea) == "string" and resolved.scrollArea ~= "" then
+		areaName = resolved.scrollArea
+	elseif conf and type(conf.critScrollArea) == "string" and conf.critScrollArea ~= "" then
+		areaName = conf.critScrollArea
+	elseif conf and type(conf.scrollArea) == "string" and conf.scrollArea ~= "" then
+		areaName = conf.scrollArea
+	end
 	local area = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.scrollAreas and ZSBT.db.profile.scrollAreas[areaName]
 	if not area then
 		Addon:Print(L["Scroll area '"] .. tostring(areaName) .. L["' not found."])
@@ -3050,6 +3094,10 @@ function ZSBT.TestIncomingHealCrit()
 	local dirMult = (area.direction == "Down") and -1 or 1
 	local duration = 2.0 / (area.animSpeed or 1.0)
 	local critMeta = BuildCritMeta("incoming")
+	ApplyResolvedCritMeta(critMeta, resolved, conf)
+	-- Real path: heal crits always ride the scroll path at a modest scale.
+	critMeta.critAnim = "Area"
+	critMeta.critScale = 1.2
 	local color = {r = 0.20, g = 1.00, b = 0.40}
 	ZSBT.FireTestText("*+7,777*", area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
 end
@@ -3061,8 +3109,16 @@ function ZSBT.TestIncomingDamageCrit()
 	end
 	local prof = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.incoming
 	local conf = prof and prof.damage
-	local areaName = (conf and (conf.critScrollArea or conf.scrollArea)) or "Incoming"
-	if type(areaName) ~= "string" or areaName == "" then areaName = "Incoming" end
+	local resolved = ResolveIncomingCritConf("damage")
+	local forceInline = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general and ZSBT.db.profile.general.forceCritsInline == true
+	local areaName = "Incoming"
+	if (not forceInline) and resolved and resolved.enabled == true and type(resolved.scrollArea) == "string" and resolved.scrollArea ~= "" then
+		areaName = resolved.scrollArea
+	elseif conf and type(conf.critScrollArea) == "string" and conf.critScrollArea ~= "" then
+		areaName = conf.critScrollArea
+	elseif conf and type(conf.scrollArea) == "string" and conf.scrollArea ~= "" then
+		areaName = conf.scrollArea
+	end
 	local area = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.scrollAreas and ZSBT.db.profile.scrollAreas[areaName]
 	if not area then
 		Addon:Print(L["Scroll area '"] .. tostring(areaName) .. L["' not found."])
@@ -3073,6 +3129,8 @@ function ZSBT.TestIncomingDamageCrit()
 	local dirMult = (area.direction == "Down") and -1 or 1
 	local duration = 2.0 / (area.animSpeed or 1.0)
 	local critMeta = BuildCritMeta("incoming")
+	ApplyResolvedCritMeta(critMeta, resolved, conf)
+	if forceInline then critMeta.critAnim = "Area" end
 	local color = {r = 1.00, g = 1.00, b = 0.00}
 	ZSBT.FireTestText("*9,999*", area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
 end
@@ -3245,30 +3303,6 @@ function ZSBT.FireTestText(text, area, fontFace, fontSize, outlineFlag,
     local areaW = (type(area.width) == "number") and area.width or 300
     local areaH = (type(area.height) == "number") and area.height or 200
 
-	-- Crit positioning: when crits share the same scroll area as normal text,
-	-- shift them horizontally so they don't overlap the base stream.
-	-- Incoming crits shift left; outgoing crits shift right.
-	local critSideX = 0
-	local critCenterY = false
-	local forceInline = ZSBT and ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general and ZSBT.db.profile.general.forceCritsInline == true
-	if (not forceInline) and meta and meta.isCrit == true and meta.critRouted ~= true then
-		local stream = meta.stream
-		if stream == "incoming" then
-			critSideX = -1
-			critCenterY = true
-		elseif stream == "outgoing" then
-			critSideX = 1
-			critCenterY = true
-		end
-	end
-	if critSideX ~= 0 then
-		local shift = math.min(120, math.max(40, areaW * 0.22))
-		xOff = xOff + (critSideX * shift)
-	end
-	if critCenterY then
-		local shiftDown = math.min(90, math.max(20, areaH * 0.12))
-		yOff = yOff - shiftDown
-	end
     local animStyle = area.animation or "Straight"
     local isFireworksEarly = animStyle:find("Fireworks") or animStyle:find("fireworks")
     local fwOriginEarly = nil

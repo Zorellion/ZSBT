@@ -47,21 +47,21 @@ end
 mod.ranged = { "Shoot" }
 mod.rangedIds = { 5019 }
 
+-- Durations verified against the Forever beta client records
+-- (thewowdb.com, build 1.60.1.70532).
 mod.dots = {
 	-- SW:Pain lands at level 4 — the first real damage dot in the book.
-	-- school/interval are era-canonical (shadow 0x20, 3s ticks).
-	{ names = { "Shadow Word: Pain" },   school = 32, interval = 3 },
-	-- Camelot tracks Cataclysm-era naming elsewhere (warlock Banes);
-	-- Vampiric Touch is the Cata replacement cast — alias rows are
-	-- harmless on a client that lacks the name.
-	{ names = { "Vampiric Touch" },      school = 32, interval = 3 },
+	-- Forever max rank: 18s / 3s ticks.
+	{ names = { "Shadow Word: Pain" },   school = 32, interval = 3, duration = 18 },
+	-- Vampiric Touch is verified ABSENT on Forever (priest changes list:
+	-- 44 new spells, VT not among them). No dot entry.
 	-- Undead racial: era DP heals the caster for damage dealt, so the
 	-- co-timed heal line is the client's own proof (splits it from
-	-- SW:Pain, which shares school+interval).
-	{ names = { "Devouring Plague" },    school = 32, interval = 3, drains = true },
+	-- SW:Pain, which shares school+interval). Forever: 24s / 3s.
+	{ names = { "Devouring Plague" },    school = 32, interval = 3, drains = true, duration = 24 },
 	-- Holy Fire's trailing DoT shares the cast's name — claiming it is
-	-- always correct. Era dot portion; interval flagged unverified.
-	{ names = { "Holy Fire" },           school = 4,  interval = 2 },
+	-- always correct. Forever: 10s / 2s ticks.
+	{ names = { "Holy Fire" },           school = 4,  interval = 2, duration = 10 },
 }
 
 mod.channels = {
