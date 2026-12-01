@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.1.4
+
+### Added
+- **Era class modules completed** (`Classes/Era/`): all nine Forever classes now carry their full declared kit — Druid DoTs (Entangling Roots, Pounce) + HoTs (Tranquility, Wild Growth) + Maul next-swing + Thorns reflective; Paladin seal proc riders + Retribution Aura/Holy Shield reflective + Hammer of the Righteous budget; Rogue Instant/Wound Poison riders; Shaman Lightning Shield reflective + Flametongue/Frostbrand imbue riders.
+- **New name-keyed engine machinery**: `mod.procRiders` (`name`/`nameOf`) names same-school wounds anchored to a melee swing for procs with no cast record; `mod.reflective` claims wounds while a declared buff is verifiably on the player; `mod.nextSwingNames` resolves next-swing attacks by name.
+- **Live-state rider gates**: `r.aura` requires the claim name as a live player aura (paladin seal selection reads the aura directly — dispels/expiry can't leave a stale name armed); `r.enchant`/`r.imbue` require the name as a weapon enchant via `C_Item.GetWeaponEnchantInfo` → `C_Item.GetEnchantInfo`, so poison/imbue procs can't fire when the enchant isn't on the weapon.
+- **Derived Cast/Heal knowledge rows**: every book spell that parses as a direct damage or heal cast now shows on the Class page as a tile with a real enabled toggle — disabling a name kills its claims across every cast/heal path (`claimNameEnabledOk` on pending-cast, signature, recency, and heal windows).
+- **"Self buffs" config layer**: `mod.buffs` declares each class's castable own-buffs; seeded into `spamControl.auraRules` (numeric sid feeds the watched-presence scanner, `"name:"` feeds the secret-name compare path) so their gain/fade lines are tracked, and each is a Class-page tile whose toggle suppresses/restores the notifications. Book-gated — unlearned buffs never appear.
+- **Budget knob on derived Cast rows**: setting "Max targets" on a book-derived damage cast writes a name-keyed budget override — a real cleave declaration without a module table.
+- **Known Spells descriptions**: the section intro now explains the grouping semantics (timing vs cast vs live-state tracking, buff show/hide), and every group header carries a dim "how this kind is tracked" descriptor — On-attack procs "hits with no cast record", Self buffs "gain/fade line visibility", etc.
+- **Spell tooltips on tile hover**: known-spell tiles now render the real client spell tooltip (name, rank, icon, description) with ZSBT's layer appended — section and school, enabled/disabled/hidden state from the correct store, declared interval/duration/max-targets, and learned tick cadence. Falls back to name + data lines when the sid can't render.
+
+### Fixed
+- **Outgoing heals never showed on paladin/priest/shaman** — direct heals sat in `mod.exclude`, which strips the cast anchor the outgoing-heal path names with; every heal landed with sid=0 and was suppressed. Rule now encoded: `mod.exclude` is only for casts producing no event — seals/auras/shields/totems/poison crafts stay; all heals, Judgement, Shadowguard, Touch of Weakness, Earth Shield, Frenzied Regeneration, Mend Pet, and Health Funnel unexcluded.
+- **"Not tracked" lied** — names tracked via Buff/Reactive/Proc (Demon Armor, Thorns, Lightning Shield, seals) no longer render Exclude rows; the section now means tracked nowhere.
+- **Buff tile checkbox shadow** — a same-name `spellOverrides` entry from another kind's tile (Thorns Reactive) no longer misrepresents the Buff tile's enabled state; it reads the auraRules store directly.
+- **Disabled HoTs still claimed** — `HotEntry` now honors `EntryEnabled`; `CastBudget` name gates worked for ranked names only (unranked spells silently skipped).
+- **Class-page clutter** — the "derived" badge no longer renders on tiles.
+
 ## 4.1.3a
 
 ### Changed

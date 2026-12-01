@@ -2617,6 +2617,19 @@ function Addon:HandleSlashCommand(input)
         self:HandleFilterCommand(rest)
         return
     elseif cmd == "ucdrop" then
+        local r = rest and rest:lower() or ""
+        if r == "rep" or r == "report" then
+            local diag = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.diagnostics
+            local log = diag and diag.ucdropLog
+            if type(log) ~= "table" or #log == 0 then
+                self:Print("UC_DROP log empty — /zsbt ucdrop, reproduce, then /zsbt ucdrop rep")
+            else
+                local first = math.max(1, #log - 79)
+                for i = first, #log do self:Print(tostring(log[i])) end
+                if first > 1 then self:Print(("(%d earlier lines trimmed)"):format(first - 1)) end
+            end
+            return
+        end
         ZSBT._ucDropTrace = not (ZSBT._ucDropTrace == true)
         if ZSBT._ucDropTrace == true then
             local diag = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.diagnostics

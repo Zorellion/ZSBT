@@ -25,35 +25,6 @@ local ACR = LibStub("AceConfigRegistry-3.0", true)
 local AceGUI = LibStub("AceGUI-3.0", true)
 
 ------------------------------------------------------------------------
--- Teach-a-spell drag capture state (file scope so a page rebuild never
--- orphans the hook closures). Cursor args are ambiguous — GetCursorInfo
--- returns slot/book indices alongside the spellId, and any small number
--- validates as *a* spell name. The pickups carry the true spellId; the
--- action slot is recorded so a bar drag can be restored — the pickup
--- empties the slot before our drop fires, so without the restore the
--- spell would be deleted from the bar.
-------------------------------------------------------------------------
-local dragActionSlot, dragActionAt, dragSpellId, dragSpellAt
-if type(hooksecurefunc) == "function" then
-	if type(_G.PickupAction) == "function" then
-		hooksecurefunc("PickupAction", function(slot)
-			if type(slot) == "number" then
-				dragActionSlot = slot
-				dragActionAt = GetTime and GetTime() or 0
-			end
-		end)
-	end
-	if type(_G.PickupSpell) == "function" then
-		hooksecurefunc("PickupSpell", function(id)
-			if type(id) == "number" then
-				dragSpellId = id
-				dragSpellAt = GetTime and GetTime() or 0
-			end
-		end)
-	end
-end
-
-------------------------------------------------------------------------
 -- Nav pages. getArgs resolves into BuildOptionsTable()
 -- output and must return a GROUP table (not bare args): AceConfig only
 -- adds a ScrollFrame for mixed leaf+group content one level below a
@@ -267,6 +238,16 @@ local function buildShell()
 	content:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 18, -12)
 	content:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -14, 14)
 
+	-- Live reflow while the resize grip drags: pages are anchored to the
+	-- window edges so they stretch on their own, but anything laid out
+	-- by width (tile grids, fixed text widths) needs the re-layout hook.
+	frame:SetScript("OnSizeChanged", function()
+		for _, pf in pairs(pageFrames) do
+			local fn = pf._resize
+			if fn and pf:IsShown() then fn() end
+		end
+	end)
+
 	navButtons, pageFrames, pageWidgets, pageFed = {}, {}, {}, {}
 	local navY = -14
 	for _, nav in ipairs(NAV) do
@@ -398,272 +379,61 @@ local function buildClassPage(pf)
 	end
 
 	--------------------------------------------------------------------
-	-- Split panes: module knowledge scrolls on the left; teach-a-spell
-	-- and taught spells sit in a right column. Both panes anchor to the
-	-- page edges so they track the resizable window.
+	-- Full-width tile grid: the knowledge list renders as grouped icon
+	-- tiles inside one scroll. The detail drawer docks at the page
+	-- bottom when a tile is selected (the scroll shrinks above it).
 	--------------------------------------------------------------------
-	local knowledgeTitle = shellFont(pf, 12, COL.accent,
-		L["|cFFFFD100Module knowledge|r"])
-	knowledgeTitle:SetPoint("TOPLEFT", detail, "BOTTOMLEFT", 0, -16)
+	-- Section header: centered title, a thin rule under it, then the
+	-- explanation text (wraps against the live page width on resize).
+	local knowledgeTitle = shellFont(pf, 13, COL.accent,
+		L["|cFFFFD100Known spells|r"])
+	knowledgeTitle:SetPoint("TOP", detail, "BOTTOM", 0, -16)
+	knowledgeTitle:SetJustifyH("CENTER")
+
+	local knowledgeRule = pf:CreateTexture(nil, "ARTWORK")
+	knowledgeRule:SetHeight(1)
+	-- Spans the full page width but tracks the centered title's bottom —
+	-- offsets are recomputed from the live page width in pf._resize.
+	knowledgeRule:SetPoint("TOPLEFT", knowledgeTitle, "BOTTOM", -330, -4)
+	knowledgeRule:SetPoint("TOPRIGHT", knowledgeTitle, "BOTTOM", 330, -4)
+	knowledgeRule:SetColorTexture(COL.accent[1], COL.accent[2], COL.accent[3], 0.3)
+
+	local knowledgeHint = shellFont(pf, 10, COL.dim or COL.text,
+		L["Every spell ZSBT can name or track, grouped by how it's recognized: periodic damage and healing by tick timing; direct damage and heals by their cast; procs by your weapon enchants and seals; reflected hits by live buffs. Self buffs control whether their gain/fade lines show. Click an icon to tune or hide that spell — names are school-colored. 'Not tracked' holds casts that produce no combat events of their own; 'Unrecognized auras' are things the engine saw but can't name yet."])
+	knowledgeHint:SetPoint("TOPLEFT", knowledgeRule, "BOTTOMLEFT", 2, -5)
+	knowledgeHint:SetPoint("RIGHT", pf, "RIGHT", -10, 0)
+	knowledgeHint:SetWordWrap(true)
+	knowledgeHint:SetJustifyH("LEFT")
 
 	local knowledgeScroll = CreateFrame("ScrollFrame", nil, pf, "UIPanelScrollFrameTemplate")
-	knowledgeScroll:SetPoint("TOPLEFT", knowledgeTitle, "BOTTOMLEFT", 0, -6)
-	knowledgeScroll:SetPoint("BOTTOMRIGHT", pf, "BOTTOM", -10, 8)
+	knowledgeScroll:SetPoint("TOPLEFT", knowledgeHint, "BOTTOMLEFT", -2, -4)
+	knowledgeScroll:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -10, 8)
 	local knowledgeChild = CreateFrame("Frame", nil, knowledgeScroll)
 	knowledgeChild:SetSize(420, 1)
 	knowledgeScroll:SetScrollChild(knowledgeChild)
 
-	local rightCol = CreateFrame("Frame", nil, pf)
-	rightCol:SetPoint("TOPRIGHT", pf, "TOPRIGHT", -8, 0)
-	rightCol:SetPoint("TOP", knowledgeTitle, "TOP", 0, 0)
-	rightCol:SetPoint("BOTTOMLEFT", pf, "BOTTOM", 10, 8)
+	--------------------------------------------------------------------
+	-- Teaching UI removed: the book-derived layer already tracks every
+	-- periodic spell in the player's book, and unresolved auras surface
+	-- as "Unknown" knowledge rows in the list. Spellbook flyout below
+	-- stays a pure browser.
+	--------------------------------------------------------------------
 
-	local teachTitle = shellFont(rightCol, 12, COL.accent,
-		L["|cFFFFD100Teach a spell|r"])
-	teachTitle:SetPoint("TOPLEFT", rightCol, "TOPLEFT", 0, 0)
-
-	-- Drop row: label text left, drop target right styled as a Blizzard
-	-- empty action-bar slot (reads as "a spell goes here" instead of a
-	-- random ability icon). A taught spell's icon shows inside the slot.
-	local dropRow = CreateFrame("Frame", nil, rightCol)
-	dropRow:SetPoint("TOPLEFT", teachTitle, "BOTTOMLEFT", 0, -6)
-	dropRow:SetSize(240, 64)
-	local dropLabel = shellFont(dropRow, 11, COL.dim or COL.text,
-		L["Drag a spell from your bar or spellbook here"])
-	dropLabel:SetPoint("TOPLEFT", dropRow, "TOPLEFT", 0, -8)
-	dropLabel:SetWidth(160)
-	dropLabel:SetJustifyH("LEFT")
-	local drop = CreateFrame("Button", nil, dropRow)
-	drop:SetSize(56, 56)
-	drop:SetPoint("LEFT", dropLabel, "RIGHT", 6, 4)
-	local dropSlot = drop:CreateTexture(nil, "BACKGROUND")
-	dropSlot:SetAllPoints()
-	dropSlot:SetTexture("Interface\\Buttons\\UI-Quickslot2")
-	local dropText = shellFont(drop, 10, COL.dim or COL.text, "DROP")
-	dropText:SetPoint("CENTER", drop, "CENTER", 0, 0)
-	local dropIcon = drop:CreateTexture(nil, "ARTWORK")
-	dropIcon:SetPoint("TOPLEFT", 6, -6)
-	dropIcon:SetPoint("BOTTOMRIGHT", -6, 6)
-	dropIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-	local roleState = { role = "auto" }
-	local roleDefs = {
-		{ key = "auto",    label = L["Auto (guess)"] },
-		{ key = "dot",     label = L["Damage over Time"] },
-		{ key = "channel", label = L["Channeled"] },
-		{ key = "cast",    label = L["Multi-hit cast"] },
-	}
-	local roleCbs = {}
-	for i, rd in ipairs(roleDefs) do
-		local cb = CreateFrame("CheckButton", nil, rightCol, "InterfaceOptionsCheckButtonTemplate")
-		cb:SetSize(24, 24)
-		cb:SetPoint("TOPLEFT", dropRow, "BOTTOMLEFT", -4, -4 - (i - 1) * 26)
-		cb.Text:SetText(rd.label)
-		cb.Text:SetTextColor(1, 1, 1)
-		cb:SetScript("OnClick", function(self)
-			roleState.role = rd.key
-			for _, other in ipairs(roleCbs) do
-				other:SetChecked(other == self)
-			end
-		end)
-		cb:SetChecked(rd.key == roleState.role)
-		roleCbs[i] = cb
-	end
-
-	local budgetBox = CreateFrame("EditBox", nil, rightCol, "InputBoxTemplate")
-	budgetBox:SetSize(44, 20)
-	budgetBox:SetPoint("LEFT", roleCbs[4], "RIGHT", 120, 0)
-	budgetBox:SetAutoFocus(false)
-	budgetBox:SetNumeric(true)
-	budgetBox:SetMaxLetters(3)
-	budgetBox:SetText("5")
-	budgetBox:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-	local budgetLabel = shellFont(rightCol, 11, COL.dim or COL.text, L["hits"])
-	budgetLabel:SetPoint("LEFT", budgetBox, "RIGHT", 6, 0)
-	attachTip(budgetBox, function()
-		return L["How many hits one cast of this spell may name."]
-	end)
-
-	local confirmFs = shellFont(rightCol, 11, COL.text, "")
-	confirmFs:SetPoint("TOPLEFT", roleCbs[4], "BOTTOMLEFT", 4, -10)
-	confirmFs:SetWidth(300)
-	confirmFs:SetJustifyH("LEFT")
-
-	local taughtTitle = shellFont(rightCol, 12, COL.accent,
-		L["|cFFFFD100Taught spells|r"])
-	taughtTitle:SetPoint("TOPLEFT", confirmFs, "BOTTOMLEFT", -4, -14)
-
-	local taughtRows = {}
-	local refreshTaught
-
-	local function dragNow()
-		return GetTime and GetTime() or 0
-	end
-	local function nameFor(sid)
-		local nm = ZSBT.CleanSpellName and ZSBT.CleanSpellName(sid)
-		return (type(nm) == "string" and nm ~= "") and nm or nil
-	end
-	local function slotSpell(slot)
-		if type(_G.GetActionInfo) ~= "function" then return nil end
-		local ok, at, aid = pcall(GetActionInfo, slot)
-		if ok and at == "spell" and type(aid) == "number" and aid > 0 then
-			return aid
-		end
-		return nil
-	end
-
-	-- Pickup records win (true spellId); cursor args are last resort.
-	-- Returns spellId, name, sourceSlot(optional).
-	local function resolveDrag()
-		local now = dragNow()
-		if dragSpellId and (now - (dragSpellAt or -99)) < 3 then
-			local nm = nameFor(dragSpellId)
-			if nm then
-				local slot = (dragActionAt and (now - dragActionAt) < 3)
-					and dragActionSlot or nil
-				return dragSpellId, nm, slot
-			end
-		end
-		if dragActionSlot and dragActionAt and (now - dragActionAt) < 3 then
-			local aid = slotSpell(dragActionSlot)
-			local nm = aid and nameFor(aid)
-			if nm then return aid, nm, dragActionSlot end
-		end
-		if type(GetCursorInfo) ~= "function" then return nil end
-		local ctype, a1, a2, a3 = GetCursorInfo()
-		if ctype == "action" and type(a1) == "number" then
-			local aid = slotSpell(a1)
-			local nm = aid and nameFor(aid)
-			if nm then return aid, nm, a1 end
-		end
-		if ctype ~= "spell" then return nil end
-		for _, v in ipairs({ a3, a2, a1 }) do
-			if type(v) == "number" and v > 0 then
-				local nm = nameFor(v)
-				if nm then return v, nm, nil end
-			end
-		end
-		return nil
-	end
-
-	local function applyTeach(sid, nm)
-		local known = ZSBT.ClassDB and ZSBT.ClassDB.KnowsSpell
-			and ZSBT.ClassDB.KnowsSpell(sid) or nil
-		if known then
-			confirmFs:SetText(("|cFFFFAA00%s|r (%d) already known: %s")
-				:format(tostring(nm), sid, tostring(known)))
-			return
-		end
-		local budget = tonumber(budgetBox:GetText())
-		local role = roleState.role
-		if role == "auto" and ZSBT.ClassDB and ZSBT.ClassDB.InferRole then
-			role = ZSBT.ClassDB.InferRole(sid)
-		end
-		if ZSBT.ClassDB and ZSBT.ClassDB.TeachSpell
-			and ZSBT.ClassDB.TeachSpell(sid, nm, role, budget) then
-			confirmFs:SetText(("|cFF55FF55+%s|r (%d) → %s")
-				:format(tostring(nm), sid, tostring(role)))
-			local tex = C_Spell and C_Spell.GetSpellTexture
-				and C_Spell.GetSpellTexture(sid)
-			if tex then
-				dropIcon:SetTexture(tex)
-				dropText:Hide()
-			end
-			if refreshTaught then refreshTaught() end
-		end
-	end
-
-	local function tryTeach()
-		local sid, nm, srcSlot = resolveDrag()
-		if not sid then return end
-		if ClearCursor then ClearCursor() end
-		-- Restore a bar-dragged spell into its source slot; a pickup
-		-- empties the slot before our drop fires. PickupSpell and
-		-- PlaceAction are protected in combat — a block raises
-		-- ADDON_ACTION_BLOCKED, which pcall cannot shield, so the
-		-- restore is skipped under lockdown instead.
-		if srcSlot and type(_G.PickupSpell) == "function"
-			and type(_G.PlaceAction) == "function"
-			and not (InCombatLockdown and InCombatLockdown()) then
-			pcall(PickupSpell, sid)
-			pcall(PlaceAction, srcSlot)
-		end
-		dragActionSlot, dragSpellId = nil, nil
-		applyTeach(sid, nm)
-	end
-	drop:SetScript("OnReceiveDrag", tryTeach)
-	drop:SetScript("OnClick", tryTeach)
-
-	local taughtMore = shellFont(rightCol, 11, COL.dim or COL.text, "")
-	taughtMore:Hide()
-
-	refreshTaught = function()
-		local list = (ZSBT.ClassDB and ZSBT.ClassDB.TaughtList)
-			and ZSBT.ClassDB.TaughtList() or {}
-		local MAX_ROWS = 12
-		local need = math.max(#taughtRows, math.min(#list, MAX_ROWS))
-		for i = 1, need do
-			local row = taughtRows[i]
-			local e = list[i]
-			if e and i <= MAX_ROWS then
-				if not row then
-					row = {}
-					row.fs = shellFont(rightCol, 11, COL.text, "")
-					row.fs:SetPoint("TOPLEFT", taughtTitle, "BOTTOMLEFT", 10, -6 - (i - 1) * 16)
-					row.rm = CreateFrame("Button", nil, rightCol)
-					row.rm:SetSize(16, 16)
-					row.rm:SetPoint("LEFT", row.fs, "RIGHT", 8, 0)
-					local rmT = shellFont(row.rm, 11, COL.dim or COL.text, "x")
-					rmT:SetAllPoints()
-					row.rm:SetScript("OnClick", function()
-						if row._sid and ZSBT.ClassDB and ZSBT.ClassDB.Unteach then
-							ZSBT.ClassDB.Unteach(row._sid)
-						end
-						refreshTaught()
-					end)
-					taughtRows[i] = row
-				end
-				row._sid = e.sid
-				local label = ("%s (%d) . %s")
-					:format(tostring(e.name), e.sid, tostring(e.role))
-				if e.role == "cast" and e.budget then
-					label = label .. (" x%d"):format(tonumber(e.budget) or 0)
-				end
-				row.fs:SetText(label)
-				row.fs:Show()
-				row.rm:Show()
-			elseif row then
-				row._sid = nil
-				row.fs:Hide()
-				row.rm:Hide()
-			end
-		end
-		if #list > MAX_ROWS then
-			taughtMore:SetText(("+%d more"):format(#list - MAX_ROWS))
-			taughtMore:SetPoint("TOPLEFT", taughtTitle, "BOTTOMLEFT", 10, -6 - MAX_ROWS * 16)
-			taughtMore:Show()
-		else
-			taughtMore:Hide()
-		end
-	end
 
 	--------------------------------------------------------------------
-	-- Spellbook flyout: a movable pop-out panel listing the player's
-	-- spellbook entries, anchored just outside the page's right edge.
-	-- Parented to the class page so it hides when the page does. Rows
-	-- drag via C_Spell.PickupSpell — the pickup hook captures the exact
-	-- id and no bar slot is emptied. Clicking a row teaches directly.
+	-- Spellbook browser: a full-page overlay that swaps in for the
+	-- knowledge grid — never a side pane, the window stays one surface.
+	-- High frame level so it covers the tile scroll and the detail
+	-- drawer; opaque page-colored backdrop. Parented to the class page
+	-- so it hides when the page does.
 	--------------------------------------------------------------------
 	local flyout = CreateFrame("Frame", nil, pf, "BackdropTemplate")
-	flyout:SetSize(250, 420)
-	flyout:SetPoint("TOPLEFT", pf, "TOPRIGHT", 10, 0)
-	flyout:SetMovable(true)
+	flyout:SetPoint("TOPLEFT", pf, "TOPLEFT", 8, -46)
+	flyout:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -8, 8)
+	flyout:SetFrameLevel(60)
 	flyout:EnableMouse(true)
-	flyout:RegisterForDrag("LeftButton")
-	flyout:SetScript("OnDragStart", function(self) self:StartMoving() end)
-	flyout:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
 	flyout:Hide()
-	setBg(flyout, COL.sidebar)
+	setBg(flyout, COL.bg)
 	local flyTitle = shellFont(flyout, 12, COL.accent, L["Spellbook"])
 	flyTitle:SetPoint("TOP", flyout, "TOP", 0, -8)
 
@@ -681,7 +451,6 @@ local function buildClassPage(pf)
 	local flyRows = {}
 	local flyHeaders = {}
 	local flyEmpty
-	local GRID_COLS = 4
 	local GRID_CELL = 48
 
 	local function buildSpellList()
@@ -724,6 +493,9 @@ local function buildClassPage(pf)
 			end
 		end
 
+		local childW = math.max(200, math.floor(flyScroll:GetWidth() or 200))
+		flyChild:SetWidth(childW)
+		local cols = math.max(1, math.floor((childW - 4) / GRID_CELL))
 		local y, r, h = -4, 0, 0
 		for _, sec in ipairs(sections) do
 			h = h + 1
@@ -745,25 +517,10 @@ local function buildClassPage(pf)
 				if not row then
 					local btn = CreateFrame("Button", nil, flyChild)
 					btn:SetSize(40, 40)
-					btn:RegisterForDrag("LeftButton")
 					local tex = btn:CreateTexture(nil, "ARTWORK")
 					tex:SetAllPoints()
 					tex:SetTexCoord(0.07, 0.93, 0.07, 0.93)
 					row = { btn = btn, tex = tex }
-					row.btn:SetScript("OnDragStart", function()
-						-- PickupSpell is protected: blocked in combat,
-						-- pcall cannot shield ADDON_ACTION_BLOCKED.
-						if row._sid and not (InCombatLockdown and InCombatLockdown()) then
-							local pick = (C_Spell and C_Spell.PickupSpell) or _G.PickupSpell
-							if type(pick) == "function" then pick(row._sid) end
-						end
-					end)
-					row.btn:SetScript("OnClick", function()
-						if row._sid then
-							local nm = nameFor(row._sid) or tostring(row._sid)
-							applyTeach(row._sid, nm)
-						end
-					end)
 					row.btn:SetScript("OnEnter", function(self)
 						if row._sid then
 							GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -777,14 +534,14 @@ local function buildClassPage(pf)
 				end
 				row._sid = e.sid
 				row._name = e.name
-				local col = (i - 1) % GRID_COLS
-				local ri = math.floor((i - 1) / GRID_COLS)
+				local col = (i - 1) % cols
+				local ri = math.floor((i - 1) / cols)
 				row.btn:SetPoint("TOPLEFT", flyChild, "TOPLEFT",
 					2 + col * GRID_CELL, y - ri * GRID_CELL)
 				row.tex:SetTexture(e.icon or 134400)
 				row.btn:Show()
 			end
-			y = y - math.ceil(#sec.items / GRID_COLS) * GRID_CELL - 10
+			y = y - math.ceil(#sec.items / cols) * GRID_CELL - 10
 		end
 		for i = r + 1, #flyRows do flyRows[i].btn:Hide() end
 		for i = h + 1, #flyHeaders do flyHeaders[i]:Hide() end
@@ -802,9 +559,9 @@ local function buildClassPage(pf)
 	end
 
 	local flyoutBuilt = false
-	local spellBtn = CreateFrame("Button", nil, rightCol, "UIPanelButtonTemplate")
+	local spellBtn = CreateFrame("Button", nil, pf, "UIPanelButtonTemplate")
 	spellBtn:SetSize(90, 22)
-	spellBtn:SetPoint("TOPRIGHT", rightCol, "TOPRIGHT", 0, 0)
+	spellBtn:SetPoint("TOPRIGHT", pf, "TOPRIGHT", -8, -18)
 	spellBtn:SetText(L["Spellbook"])
 	spellBtn:SetScript("OnClick", function()
 		if flyout:IsShown() then
@@ -819,16 +576,52 @@ local function buildClassPage(pf)
 	end)
 
 	--------------------------------------------------------------------
-	-- Module knowledge rows are clickable: DoT/Channel/Cast rows expand
-	-- a shared tuning panel INSIDE the scroll (accordion — the rows below
-	-- re-flow under it, nothing overlaps). The panel edits profile-level
+	-- Knowledge tiles are clickable: DoT/Channel/Cast/HoT/Unknown tiles
+	-- open the shared tuning drawer docked at the page bottom — the
+	-- scroll shrinks above it, nothing reflows. The panel edits
+	-- profile-level
 	-- per-spell overrides; the module file stays the authored default.
 	--------------------------------------------------------------------
-	local knowledgeRows = {}
+	local knowledgeTiles = {}
+	local knowledgeHeaders = {}
+	local knowledgeDescs = {}
+	local knowledgeExRows = {}
 	local selectedKey = nil
 	local detailPanel, dW = nil, nil
 	local refreshKnowledge
 	local DETAIL_H = 150
+	local TILE_W, TILE_H, TILE_GAP = 78, 66, 4
+
+	-- Grouped sections, display order: actionable kinds first, Excluded
+	-- renders as a flat text list at the bottom (no tiles for those).
+	local KNOW_ORDER = { "DoT", "Channel", "HoT", "Cast", "Heal", "Self",
+		"NextSwing", "Ranged", "Proc", "Reactive", "Buff", "Summon",
+		"Guardian", "Fact", "Unknown", "Exclude" }
+	local KNOW_LABEL = {
+		DoT = "Damage over time", Channel = "Channeled",
+		HoT = "Healing over time", Cast = "Direct damage",
+		Heal = "Direct heals", Self = "Self-inflicted",
+		NextSwing = "Next-swing attacks", Ranged = "Ranged attacks",
+		Proc = "On-attack procs", Reactive = "Reflected damage",
+		Buff = "Self buffs",
+		Summon = "Summons", Guardian = "Guardians", Fact = "Class facts",
+		Unknown = "Unrecognized auras", Exclude = "Not tracked",
+	}
+	-- Dim descriptor to the right of each section header: the short "how
+	-- this kind is tracked" so the grouping is self-explanatory.
+	local KNOW_DESC = {
+		DoT = "ticks named by timing", Channel = "channeled ticks",
+		HoT = "heal ticks by timing", Cast = "direct damage casts",
+		Heal = "direct heals", Self = "damage you deal yourself",
+		NextSwing = "empowered melee swings", Ranged = "wand / ranged shots",
+		Proc = "hits with no cast record",
+		Reactive = "damage your buffs deal attackers",
+		Buff = "gain/fade line visibility",
+		Summon = "summon tracking", Guardian = "guardian claims",
+		Fact = "engine data pins",
+		Unknown = "auras seen but unnamed",
+		Exclude = "casts that produce no events",
+	}
 
 	local function rowKey(e)
 		return tostring(e.kind) .. ":" .. tostring(e.name)
@@ -889,11 +682,31 @@ local function buildClassPage(pf)
 
 	local function ensureDetailPanel()
 		if detailPanel then return end
-		detailPanel = CreateFrame("Frame", nil, knowledgeChild, "BackdropTemplate")
-		detailPanel:SetSize(400, DETAIL_H)
-		setBg(detailPanel, { 0.10, 0.11, 0.14, 0.95 },
+		-- Docked drawer at the page bottom — a sibling of the scroll, so
+		-- tile content never reflows when it opens. Higher frame level
+		-- than the scroll child content it sits over.
+		detailPanel = CreateFrame("Frame", nil, pf, "BackdropTemplate")
+		detailPanel:SetHeight(DETAIL_H)
+		detailPanel:SetPoint("BOTTOMLEFT", pf, "BOTTOMLEFT", 8, 8)
+		detailPanel:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -10, 8)
+		detailPanel:SetFrameLevel(50)
+		setBg(detailPanel, { 0.10, 0.11, 0.14, 0.97 },
 			{ COL.accent[1], COL.accent[2], COL.accent[3], 0.55 })
 		dW = {}
+
+		-- Identity block, right side: big spell icon + colored name +
+		-- kind/sid meta — the "what am I editing" readout.
+		dW.bigIcon = detailPanel:CreateTexture(nil, "ARTWORK")
+		dW.bigIcon:SetSize(44, 44)
+		dW.bigIcon:SetPoint("TOPRIGHT", detailPanel, "TOPRIGHT", -56, -6)
+		dW.bigName = shellFont(detailPanel, 12, COL.text, "")
+		dW.bigName:SetPoint("TOP", dW.bigIcon, "BOTTOM", 0, -4)
+		dW.bigName:SetWidth(120)
+		dW.bigName:SetJustifyH("CENTER")
+		dW.bigMeta = shellFont(detailPanel, 9, COL.dim or COL.text, "")
+		dW.bigMeta:SetPoint("TOP", dW.bigName, "BOTTOM", 0, -1)
+		dW.bigMeta:SetWidth(120)
+		dW.bigMeta:SetJustifyH("CENTER")
 
 		dW.cbEnabled = CreateFrame("CheckButton", nil, detailPanel, "InterfaceOptionsCheckButtonTemplate")
 		dW.cbEnabled:SetSize(22, 22)
@@ -931,11 +744,59 @@ local function buildClassPage(pf)
 		attachTip(dW.bud.eb, function()
 			return L["The most targets one cast of this spell can hit."]
 		end)
+		-- Shares the budget row's y-offset — budget is cast-only, this row
+		-- is dot/channel/hot-only, so they never display together.
+		dW.iv, dW.sch = fieldRow(-86, L["Tick interval"], L["School"])
+		attachTip(dW.iv.eb, function()
+			return L["Seconds between ticks. Overrides the declared and learned cadence — set this when a retune changed the tick rate."]
+		end)
+		attachTip(dW.sch.eb, function()
+			return L["School mask for tick claims (1 phys, 2 holy, 4 fire, 8 nature, 16 frost, 32 shadow, 64 arcane — composites add up, e.g. 12 = fire+nature)."]
+		end)
 
 		dW.info = shellFont(detailPanel, 10, COL.dim or COL.text, "")
 		dW.info:SetPoint("TOPLEFT", detailPanel, "TOPLEFT", 10, -112)
-		dW.info:SetWidth(300)
+		dW.info:SetWidth(500)
 		dW.info:SetJustifyH("LEFT")
+
+		-- Learned-data actions: "Use learned" pins the observed cadence as
+		-- the interval override; "Forget" wipes this spell's learned tick
+		-- data (persisted + collector session state). Shown only when a
+		-- learned record exists for the entry.
+		dW.useLearned = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
+		dW.useLearned:SetSize(85, 20)
+		dW.useLearned:SetPoint("BOTTOMRIGHT", detailPanel, "BOTTOMRIGHT", -164, 8)
+		dW.useLearned:SetText(L["Use learned"])
+		attachTip(dW.useLearned, function()
+			return L["Set the Tick interval override to the cadence the addon observed in combat."]
+		end)
+		dW.useLearned:SetScript("OnClick", function()
+			if dW._name and dW._learnedVal then
+				setOverride(dW._name, "interval", dW._learnedVal)
+				refreshKnowledge()
+			end
+		end)
+
+		dW.clearLearned = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
+		dW.clearLearned:SetSize(85, 20)
+		dW.clearLearned:SetPoint("BOTTOMRIGHT", detailPanel, "BOTTOMRIGHT", -74, 8)
+		dW.clearLearned:SetText(L["Forget"])
+		attachTip(dW.clearLearned, function()
+			return L["Wipe learned tick data for this spell — use when it learned the wrong cadence or amount."]
+		end)
+		dW.clearLearned:SetScript("OnClick", function()
+			local prof = ZSBT.db and ZSBT.db.profile
+			local col = ZSBT.Parser and ZSBT.Parser.EventCollector
+			for _, sid in ipairs(dW._learnedSids or {}) do
+				if prof and prof.learnedDotPeriods then prof.learnedDotPeriods[sid] = nil end
+				if prof and prof.learnedTickAmounts then prof.learnedTickAmounts[sid] = nil end
+				if prof and prof.learnedSpellSchools then prof.learnedSpellSchools[sid] = nil end
+				if col and col._dotTickState then col._dotTickState[sid] = nil end
+				if col and col._dotTickAmounts then col._dotTickAmounts[sid] = nil end
+				if col and col._learnedSpellSchool then col._learnedSpellSchool[sid] = nil end
+			end
+			refreshKnowledge()
+		end)
 
 		dW.reset = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
 		dW.reset:SetSize(60, 20)
@@ -950,7 +811,67 @@ local function buildClassPage(pf)
 				setOverride(dW._name, "duration", nil)
 				setOverride(dW._name, "priority", nil)
 				setOverride(dW._name, "budget", nil)
+				setOverride(dW._name, "interval", nil)
+				setOverride(dW._name, "school", nil)
 			end
+			refreshKnowledge()
+		end)
+
+		-- Unknown-row actions: promote an unresolved sid into a taught
+		-- entry (it re-renders as a DoT/Channel/Cast row with the full
+		-- knob set) or dismiss it so the ledger stops surfacing it.
+		local function trackAs(role)
+			local sid = dW._unknownSid
+			if sid and ZSBT.ClassDB and ZSBT.ClassDB.TeachSpell then
+				local nm = dW._unknownName or tostring(sid)
+				if ZSBT.ClassDB.TeachSpell(sid, nm, role) then
+					local kindOf = { dot = "DoT", channel = "Channel", cast = "Cast" }
+					-- Follow the promoted row: re-select under its new
+					-- kind key so the panel re-opens on the real entry.
+					selectedKey = tostring(kindOf[role] or "Cast") .. ":" .. tostring(nm)
+				end
+			end
+			refreshKnowledge()
+		end
+		local actX = -8
+		local function actBtn(label, role)
+			local b = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
+			b:SetSize(64, 20)
+			b:SetPoint("BOTTOMRIGHT", detailPanel, "BOTTOMRIGHT", actX, 8)
+			b:SetText(label)
+			b:SetScript("OnClick", function()
+				if role then
+					trackAs(role)
+				else
+					local col = ZSBT.Parser and ZSBT.Parser.EventCollector
+					if col and col.IgnoreUnresolvedSid and dW._unknownSid then
+						col:IgnoreUnresolvedSid(dW._unknownSid)
+					end
+					selectedKey = nil
+					detailPanel:Hide()
+					refreshKnowledge()
+				end
+			end)
+			actX = actX - 70
+			return b
+		end
+		dW.actDismiss = actBtn(L["Dismiss"], nil)
+		dW.actCast = actBtn(L["Cast"], "cast")
+		dW.actChan = actBtn(L["Channel"], "channel")
+		dW.actDot = actBtn(L["DoT"], "dot")
+
+		-- Taught-entry removal: bottom-left so it never collides with the
+		-- learned/reset cluster. Replaces the old taught list's "x".
+		dW.actUnteach = CreateFrame("Button", nil, detailPanel, "UIPanelButtonTemplate")
+		dW.actUnteach:SetSize(70, 20)
+		dW.actUnteach:SetPoint("BOTTOMLEFT", detailPanel, "BOTTOMLEFT", 8, 8)
+		dW.actUnteach:SetText(L["Unteach"])
+		dW.actUnteach:SetScript("OnClick", function()
+			if dW._sid and ZSBT.ClassDB and ZSBT.ClassDB.Unteach then
+				ZSBT.ClassDB.Unteach(dW._sid)
+			end
+			selectedKey = nil
+			detailPanel:Hide()
 			refreshKnowledge()
 		end)
 	end
@@ -971,20 +892,83 @@ local function buildClassPage(pf)
 		end
 		local name = tostring(e.name)
 		dW._name = name
+		local sid = type(e.ids) == "table" and e.ids[1] or nil
+		dW._sid = sid
+
+		-- Identity block: sid icon, else book-name lookup, else fallback.
+		local itex, isid = nil, sid
+		if not isid then
+			local sbq = ZSBT.Spellbook
+			local bsid = sbq and sbq.IdForName and sbq:IdForName(name)
+			if type(bsid) == "number" then isid = bsid end
+		end
+		if isid and C_Spell and C_Spell.GetSpellTexture then
+			local ok, t2 = pcall(C_Spell.GetSpellTexture, isid)
+			if ok then itex = t2 end
+		end
+		dW.bigIcon:SetTexture(itex or 134400)
+		local ic = ZSBT.SchoolColorFromMask and ZSBT.SchoolColorFromMask(e.school)
+		if ic then dW.bigName:SetTextColor(ic.r, ic.g, ic.b, 1)
+		else dW.bigName:SetTextColor(COL.text[1], COL.text[2], COL.text[3], 1) end
+		dW.bigName:SetText(name)
+		local meta = tostring(e.kind or "")
+		if sid then meta = meta .. "  ·  " .. tostring(sid) end
+		dW.bigMeta:SetText(meta)
+
+		-- Unknown rows have no entry to tune: swap the whole knob set
+		-- for promote/dismiss actions and explain what the engine saw.
+		if e._unknown then
+			dW._unknownSid = sid
+			dW._unknownName = name
+			dW.cbEnabled:Hide()
+			dW.cbNoLearn:Hide()
+			for _, f in ipairs({ dW.tol, dW.fd, dW.dur, dW.pri, dW.bud, dW.iv, dW.sch }) do
+				f.lbl:Hide(); f.eb:Hide()
+			end
+			dW.useLearned:Hide()
+			dW.clearLearned:Hide()
+			dW.reset:Hide()
+			dW.actDot:Show(); dW.actChan:Show(); dW.actCast:Show(); dW.actDismiss:Show()
+			dW.actUnteach:Hide()
+			local bits = { ("unresolved sid %s"):format(tostring(sid)) }
+			if e.extra then bits[#bits + 1] = tostring(e.extra) end
+			bits[#bits + 1] = L["player-applied aura the engine can't name — track it or dismiss"]
+			dW.info:SetText(table.concat(bits, "  ·  "))
+			return
+		end
+		dW._unknownSid = nil
+		dW.actDot:Hide(); dW.actChan:Hide(); dW.actCast:Hide(); dW.actDismiss:Hide()
+		dW.actUnteach:SetShown(entry ~= nil and entry._taught == true)
+
 		local ef = ZSBT.ClassDB.EntryField
 
 		-- Per-kind control set: dots expose the full cadence kit, channels
-		-- tolerance+priority, casts only enabled+budget.
+		-- tolerance+priority, casts only enabled+budget. The cadence knobs
+		-- (learn/tolerance/delay/duration/priority) only feed the era
+		-- attribution machinery — gated to Forever until the retail side
+		-- learns to read them.
 		local isDot, isChan, isCast = kind == "dot", kind == "channel", kind == "cast"
-		dW.cbNoLearn:SetShown(isDot)
-		dW.tol.lbl:SetShown(isDot or isChan); dW.tol.eb:SetShown(isDot or isChan)
-		dW.fd.lbl:SetShown(isDot); dW.fd.eb:SetShown(isDot)
-		dW.dur.lbl:SetShown(isDot); dW.dur.eb:SetShown(isDot)
-		dW.pri.lbl:SetShown(isDot or isChan); dW.pri.eb:SetShown(isDot or isChan)
+		local isHot = kind == "hot"
+		local isForever = ZSBT.ClassDB.IsForever and ZSBT.ClassDB.IsForever()
+		local cadence = (isDot or isChan) and isForever
+		dW.cbNoLearn:SetShown(isDot and isForever)
+		dW.tol.lbl:SetShown(cadence); dW.tol.eb:SetShown(cadence)
+		dW.fd.lbl:SetShown(isDot and isForever); dW.fd.eb:SetShown(isDot and isForever)
+		dW.dur.lbl:SetShown((isDot or isChan or isHot) and isForever); dW.dur.eb:SetShown((isDot or isChan or isHot) and isForever)
+		dW.pri.lbl:SetShown(cadence); dW.pri.eb:SetShown(cadence)
 		dW.bud.lbl:SetShown(isCast); dW.bud.eb:SetShown(isCast)
+		dW.iv.lbl:SetShown((isDot or isChan or isHot) and isForever); dW.iv.eb:SetShown((isDot or isChan or isHot) and isForever)
+		dW.sch.lbl:SetShown(cadence); dW.sch.eb:SetShown(cadence)
 
 		if entry then
-			dW.cbEnabled:SetChecked(ef(entry, "enabled", true) ~= false)
+			-- Buff rows bind the auraRules store, not spellOverrides —
+			-- reading ef() here would surface a same-name override
+			-- written by another kind's tile (Thorns = Reactive+Buff).
+			if kind == "buff" and ZSBT.ClassDB.BuffRuleVisible then
+				dW.cbEnabled:SetChecked(ZSBT.ClassDB.BuffRuleVisible(name))
+			else
+				dW.cbEnabled:SetChecked(ef(entry, "enabled", true) ~= false)
+			end
 			dW.cbNoLearn:SetChecked(ef(entry, "noLearn", false) == true)
 			local tolDef = isChan and 0.35 or 0.45
 			dW.tol.eb:SetText(fmtNum(ef(entry, "tolerance", tolDef)))
@@ -992,14 +976,27 @@ local function buildClassPage(pf)
 			dW.dur.eb:SetText(fmtNum(ef(entry, "duration", nil)))
 			dW.pri.eb:SetText(fmtNum(ef(entry, "priority", 0)))
 			dW.bud.eb:SetText(fmtNum(ef(entry, "budget", nil)))
+			dW.iv.eb:SetText(fmtNum(ef(entry, "interval", nil)))
+			dW.sch.eb:SetText(fmtNum(ef(entry, "school", nil)))
 		else
 			dW.cbEnabled:SetChecked(true)
 			dW.tol.eb:SetText(""); dW.fd.eb:SetText(""); dW.dur.eb:SetText("")
 			dW.pri.eb:SetText(""); dW.bud.eb:SetText("")
+			dW.iv.eb:SetText(""); dW.sch.eb:SetText("")
 		end
 
 		dW.cbEnabled:SetScript("OnClick", function(self)
-			setOverride(name, "enabled", self:GetChecked() and true or false)
+			if kind == "buff" and ZSBT.ClassDB and ZSBT.ClassDB.SetBuffVisible then
+				ZSBT.ClassDB.SetBuffVisible(name, self:GetChecked() and true or false)
+			else
+				setOverride(name, "enabled", self:GetChecked() and true or false)
+			end
+		end)
+		attachTip(dW.cbEnabled, function()
+			if kind == "buff" then
+				return L["Uncheck to hide this buff's gain/fade lines."]
+			end
+			return L["Uncheck to stop naming this spell's damage — its hits will show unnamed."]
 		end)
 		dW.cbNoLearn:SetScript("OnClick", function(self)
 			setOverride(name, "noLearn", self:GetChecked() and true or false)
@@ -1009,122 +1006,374 @@ local function buildClassPage(pf)
 		bindNum(dW.dur.eb, name, "duration", 1, 120)
 		bindNum(dW.pri.eb, name, "priority", 0, 99)
 		bindNum(dW.bud.eb, name, "budget", 1, 20)
+		bindNum(dW.iv.eb, name, "interval", 0.5, 10)
+		bindNum(dW.sch.eb, name, "school", 1, 127)
 
 		-- Inspection line: declared vs learned vs effective cadence — the
 		-- reason this panel exists (e.g. Immolate declared 3.0, learned 2.44).
 		local bits = {}
-		if entry and type(entry.interval) == "number" then
-			bits[#bits + 1] = ("ticks every %ss"):format(fmtNum(entry.interval))
+		local effIv = entry and ef(entry, "interval", entry.interval)
+		if type(effIv) == "number" then
+			bits[#bits + 1] = ("ticks every %ss"):format(fmtNum(effIv))
 		end
 		local effDur = entry and ef(entry, "duration", nil)
 		if type(effDur) == "number" then
 			bits[#bits + 1] = ("lasts %ss"):format(fmtNum(effDur))
 		end
-		if entry and type(entry.school) == "number" then
-			bits[#bits + 1] = "school " .. entry.school
+		local effSch = entry and ef(entry, "school", entry.school)
+		if type(effSch) == "number" then
+			bits[#bits + 1] = "school " .. effSch
+		end
+		if (isDot or isChan or isHot) and not isForever then
+			bits[#bits + 1] = L["timing knobs apply to the Forever client only"]
 		end
 		local prof = ZSBT.db and ZSBT.db.profile
 		local lp = prof and prof.learnedDotPeriods
+		-- Learned periods are keyed by the sid the learner saw in combat —
+		-- rank-variant or alias ids, not the book's canonical sid. Reverse-
+		-- map through the same sid→entry resolution the engine uses so an
+		-- entry finds every learned sid that belongs to it.
+		local learnedVal, learnedSids = nil, nil
 		if lp and entry then
-			local sids = (type(entry.ids) == "table" and entry.ids) or {}
-			-- Name-primary entries (era) may carry no ids — resolve the
-			-- canonical name through the spellbook as the fallback key.
-			if #sids == 0 then
-				local sb = ZSBT.Spellbook
-				local sid = sb and sb.IdForName and sb:IdForName(name) or nil
-				if type(sid) == "number" then sids = { sid } end
-			end
-			for _, sid in ipairs(sids) do
-				if type(lp[sid]) == "number" then
-					bits[#bits + 1] = ("learned %ss"):format(fmtNum(lp[sid]))
-					break
+			learnedSids = {}
+			local resolve = (isHot and ZSBT.ClassDB.HotEntry)
+				or (isChan and ZSBT.ClassDB.ChannelMatch)
+				or ZSBT.ClassDB.DotEntry
+			if resolve then
+				for sid, per in pairs(lp) do
+					if type(sid) == "number" and type(per) == "number"
+						and resolve(sid) == entry then
+						learnedSids[#learnedSids + 1] = sid
+						if learnedVal == nil then learnedVal = per end
+					end
 				end
 			end
 		end
+		if learnedVal then
+			bits[#bits + 1] = ("learned %ss"):format(fmtNum(learnedVal))
+		end
+		-- Audit-recommended override: when the observed cadence disagrees
+		-- with the effective interval, flag it and offer Use learned.
+		local offCadence = learnedVal ~= nil
+			and (type(effIv) ~= "number" or math.abs(learnedVal - effIv) > 0.05)
+		if offCadence then bits[#bits + 1] = L["off cadence"] end
+		dW._learnedVal = learnedVal
+		dW._learnedSids = learnedSids or {}
+		dW.useLearned:SetShown(offCadence and isForever == true)
+		dW.clearLearned:SetShown(learnedVal ~= nil and isForever == true)
 		if entry and entry._taught then bits[#bits + 1] = "taught" end
 		if entry and entry._derived then bits[#bits + 1] = "derived" end
 		dW.info:SetText(#bits > 0 and table.concat(bits, "  ·  ") or "")
 	end
 
+	-- Truncate a fontstring to a pixel width with an ellipsis.
+	local function fitText(fs, text, w)
+		fs:SetText(text)
+		if (fs:GetStringWidth() or 0) <= w then return end
+		local s = text
+		while #s > 1 do
+			s = s:sub(1, -2)
+			fs:SetText(s .. "…")
+			if (fs:GetStringWidth() or 0) <= w then return end
+		end
+	end
+
+	local TILE_BG = { 0.10, 0.11, 0.14, 0.95 }
+	local TILE_BG_SEL = { 0.16, 0.18, 0.24, 0.97 }
+	local TILE_EDGE = { 0.30, 0.33, 0.40, 0.9 }
+
+	-- Tile icon: declared sid first, else the book resolves the
+	-- canonical name; name-primary rows fall back to the file-icon.
+	local function resolveIcon(e)
+		local sid = (type(e.ids) == "table" and type(e.ids[1]) == "number")
+			and e.ids[1] or nil
+		if not sid then
+			local sb = ZSBT.Spellbook
+			local s2 = sb and sb.IdForName and sb:IdForName(e.name)
+			if type(s2) == "number" then sid = s2 end
+		end
+		if sid and C_Spell and C_Spell.GetSpellTexture then
+			local ok, tex = pcall(C_Spell.GetSpellTexture, sid)
+			if ok and tex then return tex end
+		end
+		return 134400
+	end
+
+	local function getTile(i)
+		local t = knowledgeTiles[i]
+		if t then return t end
+		t = {}
+		local b = CreateFrame("Button", nil, knowledgeChild, "BackdropTemplate")
+		b:SetSize(TILE_W, TILE_H)
+		setBg(b, TILE_BG, TILE_EDGE)
+		local hl = b:CreateTexture(nil, "HIGHLIGHT")
+		hl:SetAllPoints()
+		hl:SetColorTexture(1, 1, 1, 0.05)
+		t.icon = b:CreateTexture(nil, "ARTWORK")
+		t.icon:SetSize(32, 32)
+		t.icon:SetPoint("TOP", b, "TOP", 0, -4)
+		t.name = shellFont(b, 9, COL.text, "")
+		t.name:SetPoint("TOP", b, "TOP", 0, -38)
+		t.name:SetWidth(TILE_W - 8)
+		t.name:SetJustifyH("CENTER")
+		t.name:SetWordWrap(true)
+		if t.name.SetMaxLines then t.name:SetMaxLines(2) end
+		t.tag = shellFont(b, 8, COL.dim or COL.text, "")
+		t.tag:SetPoint("BOTTOM", b, "BOTTOM", 0, 3)
+		t.tag:SetJustifyH("CENTER")
+		t.btn = b
+		b:SetScript("OnEnter", function(self)
+			if not t._e then return end
+			local e = t._e
+			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+			-- Real spell tooltip first (the client renders name, rank,
+			-- icon, description); falls back to the plain name when the
+			-- sid can't render — unknown rows, secret contexts.
+			local sid = (type(e.ids) == "table" and e.ids[1]) or nil
+			if not sid then
+				local sb = ZSBT.Spellbook
+				sid = sb and sb.IdForName and sb:IdForName(e.name) or nil
+			end
+			local shown = false
+			if sid and GameTooltip.SetSpellByID then
+				local ok = pcall(GameTooltip.SetSpellByID, GameTooltip, sid)
+				shown = ok and (GameTooltip:NumLines() or 0) > 0
+			end
+			if not shown then
+				GameTooltip:SetText(tostring(e.name))
+			end
+			-- Our layer: kind + tracked state + declared/learned data,
+			-- resolved through the same entry the detail drawer binds.
+			local entry, kind = nil, nil
+			if ZSBT.ClassDB and ZSBT.ClassDB.KnowledgeEntry then
+				entry, kind = ZSBT.ClassDB.KnowledgeEntry(e)
+			end
+			local ef = ZSBT.ClassDB and ZSBT.ClassDB.EntryField
+			local parts = { tostring(KNOW_LABEL[e.kind] or e.kind) }
+			if type(e.school) == "number" then
+				parts[#parts + 1] = ("school %d"):format(e.school)
+			end
+			-- Enabled state only when an entry resolves — Unknown/Fact
+			-- rows have nothing togglable, so "enabled" would mislead.
+			if entry ~= nil then
+				local enabled = true
+				if kind == "buff" and ZSBT.ClassDB.BuffRuleVisible then
+					enabled = ZSBT.ClassDB.BuffRuleVisible(tostring(e.name))
+				elseif ef then
+					enabled = ef(entry, "enabled", true) ~= false
+				end
+				parts[#parts + 1] = enabled and L["enabled"] or
+					(kind == "buff" and L["hidden"] or L["disabled"])
+			end
+			if type(e.extra) == "string" then parts[#parts + 1] = e.extra end
+			GameTooltip:AddLine(table.concat(parts, "  |cFF888888·|r  "), 0.7, 0.7, 0.7)
+			if entry and ef then
+				local d2 = {}
+				local iv = ef(entry, "interval", entry.interval)
+				if type(iv) == "number" then
+					d2[#d2 + 1] = (L["ticks every %ss"]):format(fmtNum(iv))
+				end
+				local dur = ef(entry, "duration", nil)
+				if type(dur) == "number" then
+					d2[#d2 + 1] = (L["lasts %ss"]):format(fmtNum(dur))
+				end
+				local bud = ef(entry, "budget", nil)
+				if type(bud) == "number" then
+					d2[#d2 + 1] = (L["max %d targets"]):format(bud)
+				end
+				if #d2 > 0 then
+					GameTooltip:AddLine(table.concat(d2, "  |cFF888888·|r  "), 0.7, 0.7, 0.7)
+				end
+				-- Learned cadence, reverse-mapped through the entry the
+				-- same way the detail panel finds it (learned sids are
+				-- rank-variant ids, not the book's canonical sid).
+				local prof = ZSBT.db and ZSBT.db.profile
+				local lp = prof and prof.learnedDotPeriods
+				if lp then
+					local resolve = (kind == "hot" and ZSBT.ClassDB.HotEntry)
+						or (kind == "channel" and ZSBT.ClassDB.ChannelMatch)
+						or ZSBT.ClassDB.DotEntry
+					if resolve then
+						for s2, per in pairs(lp) do
+							if type(s2) == "number" and type(per) == "number"
+								and resolve(s2) == entry then
+								GameTooltip:AddLine(
+									(L["learned tick %.2fs"]):format(per),
+									0.5, 0.8, 1)
+								break
+							end
+						end
+					end
+				end
+			end
+			GameTooltip:Show()
+		end)
+		b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+		b:SetScript("OnClick", function()
+			if not t._clickable then return end
+			if selectedKey == t._key then
+				selectedKey = nil
+				if detailPanel then detailPanel:Hide() end
+			else
+				selectedKey = t._key
+				ensureDetailPanel()
+			end
+			refreshKnowledge()
+		end)
+		knowledgeTiles[i] = t
+		return t
+	end
+
 	refreshKnowledge = function()
 		local list = (ZSBT.ClassDB and ZSBT.ClassDB.KnowledgeList)
 			and ZSBT.ClassDB.KnowledgeList() or {}
-		-- Selection survives re-sorts; drop it if the row left the list.
+		-- Selection survives re-sorts; drop it if the entry left the list.
 		local selIdx = nil
 		if selectedKey then
 			for i, e in ipairs(list) do
 				if rowKey(e) == selectedKey then selIdx = i break end
 			end
-			if not selIdx then
-				selectedKey = nil
-				if detailPanel then detailPanel:Hide() end
-			end
+			if not selIdx then selectedKey = nil end
 		end
-		local need = math.max(#knowledgeRows, #list)
+		if not selectedKey and detailPanel then detailPanel:Hide() end
+
+		local buckets = {}
+		for _, e in ipairs(list) do
+			local k = tostring(e.kind)
+			local b = buckets[k]
+			if not b then b = {} ; buckets[k] = b end
+			b[#b + 1] = e
+		end
+
+		local childW = math.max(240, math.floor(knowledgeScroll:GetWidth() or 240))
+		knowledgeChild:SetWidth(childW)
+		local cols = math.max(1, math.floor((childW - 8 + TILE_GAP) / (TILE_W + TILE_GAP)))
+
+		local ti, hi, ri = 0, 0, 0
 		local y = -4
-		for i = 1, need do
-			local row = knowledgeRows[i]
-			local e = list[i]
-			if e then
-				if not row then
-					row = {}
-					row.fs = shellFont(knowledgeChild, 11, COL.text, "")
-					row.fs:SetWidth(400)
-					row.fs:SetJustifyH("LEFT")
-					row.hit = CreateFrame("Button", nil, knowledgeChild)
-					row.hit:SetSize(404, 14)
-					row.hit:SetPoint("TOPLEFT", row.fs, "TOPLEFT", -4, 0)
-					local hl = row.hit:CreateTexture(nil, "HIGHLIGHT")
-					hl:SetAllPoints()
-					hl:SetColorTexture(1, 1, 1, 0.06)
-					row.hit:RegisterForClicks("LeftButtonUp")
-					row.hit:SetScript("OnClick", function()
-						selectedKey = (selectedKey == row._key) and nil or row._key
-						if selectedKey then ensureDetailPanel() end
-						refreshKnowledge()
-					end)
-					knowledgeRows[i] = row
+		for _, kind in ipairs(KNOW_ORDER) do
+			local items = buckets[kind]
+			if items and #items > 0 then
+				hi = hi + 1
+				local hdr = knowledgeHeaders[hi]
+				if not hdr then
+					hdr = shellFont(knowledgeChild, 11, COL.accent, "")
+					knowledgeHeaders[hi] = hdr
 				end
-				row._key = rowKey(e)
-				local clickable = (e.kind == "DoT" or e.kind == "Channel" or e.kind == "Cast")
-				row.hit:SetShown(clickable)
-				row.fs:ClearAllPoints()
-				row.fs:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 8, y)
-				y = y - 14
-				local ids = ""
-				if type(e.ids) == "table" and #e.ids > 0 then
-					local parts = {}
-					for _, id in ipairs(e.ids) do parts[#parts + 1] = tostring(id) end
-					ids = " (" .. table.concat(parts, ",") .. ")"
+				hdr:SetText(L[KNOW_LABEL[kind]] or KNOW_LABEL[kind] or kind)
+				hdr:ClearAllPoints()
+				hdr:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 4, y)
+				hdr:Show()
+				local dsc = knowledgeDescs[hi]
+				if not dsc then
+					dsc = shellFont(knowledgeChild, 10, COL.dim or COL.text, "")
+					knowledgeDescs[hi] = dsc
 				end
-				-- School-colored name, same palette the scroll uses —
-				-- a wrong declared/derived school reads wrong at a glance.
-				local nameText = tostring(e.name)
-				local c = ZSBT.SchoolColorFromMask and ZSBT.SchoolColorFromMask(e.school)
-				if c then
-					nameText = ("|cff%02x%02x%02x%s|r")
-						:format(c.r * 255, c.g * 255, c.b * 255, nameText)
+				local dtxt = KNOW_DESC[kind]
+				if dtxt then
+					dsc:SetText(L[dtxt] or dtxt)
+					dsc:ClearAllPoints()
+					dsc:SetPoint("LEFT", hdr, "RIGHT", 10, -1)
+					dsc:Show()
+				else
+					dsc:Hide()
 				end
-				local marker = ""
-				if clickable then
-					marker = (selIdx == i) and "|cFFFFD100-|r " or "|cFF666666+|r "
+				y = y - 17
+
+				if kind == "Exclude" then
+					local colW = (childW - 12) / 3
+					for j, e in ipairs(items) do
+						ri = ri + 1
+						local row = knowledgeExRows[ri]
+						if not row then
+							row = {
+								fs = shellFont(knowledgeChild, 10, COL.dim or COL.text, ""),
+								ic = knowledgeChild:CreateTexture(nil, "ARTWORK"),
+							}
+							row.fs:SetJustifyH("LEFT")
+							row.ic:SetSize(12, 12)
+							knowledgeExRows[ri] = row
+						end
+						local col = (j - 1) % 3
+						local rr = math.floor((j - 1) / 3)
+						row.ic:SetTexture(resolveIcon(e))
+						row.ic:ClearAllPoints()
+						row.ic:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT",
+							6 + col * colW, y - rr * 13 - 1)
+						row.ic:Show()
+						fitText(row.fs, tostring(e.name), colW - 16)
+						row.fs:ClearAllPoints()
+						row.fs:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT",
+							6 + col * colW + 16, y - rr * 13)
+						row.fs:Show()
+					end
+					y = y - math.ceil(#items / 3) * 13 - 8
+				else
+					for j, e in ipairs(items) do
+						ti = ti + 1
+						local t = getTile(ti)
+						t._e = e
+						t._key = rowKey(e)
+						t._clickable = (e.kind == "DoT" or e.kind == "Channel"
+							or e.kind == "Cast" or e.kind == "HoT"
+							or e.kind == "Heal" or e.kind == "Self"
+							or e.kind == "Ranged" or e.kind == "Proc"
+							or e.kind == "Reactive" or e.kind == "Buff"
+							or e.kind == "Unknown")
+						t.icon:SetTexture(resolveIcon(e))
+						local c = ZSBT.SchoolColorFromMask
+							and ZSBT.SchoolColorFromMask(e.school)
+						if c then t.name:SetTextColor(c.r, c.g, c.b, 1)
+						else t.name:SetTextColor(COL.text[1], COL.text[2], COL.text[3], 1) end
+						t.name:SetText(tostring(e.name))
+						-- Tag shows provenance/status only ("taught",
+						-- sighting counts) — data values like durations,
+						-- budgets and schools live in the hover tooltip,
+						-- not on the tile. "derived" is deliberately not
+						-- shown — book-derived rows are the common case
+						-- and the badge was clutter on every tile.
+						local badge = type(e.extra) == "string" and e.extra or nil
+						local showTag = badge == "taught"
+							or badge == "seen"
+							or (badge ~= nil and badge:match("sightings") ~= nil)
+						if showTag then
+							t.tag:SetText(badge)
+							t.tag:Show()
+						else
+							t.tag:Hide()
+						end
+						local isSel = (selectedKey ~= nil and t._key == selectedKey)
+						setBg(t.btn, isSel and TILE_BG_SEL or TILE_BG,
+							isSel and COL.accent or TILE_EDGE)
+						local col = (j - 1) % cols
+						local rr = math.floor((j - 1) / cols)
+						t.btn:ClearAllPoints()
+						t.btn:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT",
+							4 + col * (TILE_W + TILE_GAP), y - rr * (TILE_H + TILE_GAP))
+						t.btn:Show()
+					end
+					y = y - math.ceil(#items / cols) * (TILE_H + TILE_GAP) - 10
 				end
-				row.fs:SetText(("%s|cFF888888%s|r %s%s%s")
-					:format(marker, tostring(e.kind), nameText, ids,
-						e.extra and (" - " .. tostring(e.extra)) or ""))
-				row.fs:Show()
-				if selIdx == i and detailPanel then
-					detailPanel:ClearAllPoints()
-					detailPanel:SetPoint("TOPLEFT", knowledgeChild, "TOPLEFT", 12, y)
-					detailPanel:Show()
-					y = y - DETAIL_H - 4
-				end
-			elseif row then
-				row.fs:Hide()
-				row.hit:Hide()
 			end
 		end
+		for i = ti + 1, #knowledgeTiles do knowledgeTiles[i].btn:Hide() end
+		for i = hi + 1, #knowledgeHeaders do
+			knowledgeHeaders[i]:Hide()
+			if knowledgeDescs[i] then knowledgeDescs[i]:Hide() end
+		end
+		for i = ri + 1, #knowledgeExRows do
+			knowledgeExRows[i].fs:Hide()
+			knowledgeExRows[i].ic:Hide()
+		end
+
 		if selIdx and detailPanel then configurePanel(list[selIdx]) end
+		-- Docked drawer: the scroll shrinks above it while a tile is open.
+		if selIdx and detailPanel then
+			detailPanel:Show()
+			knowledgeScroll:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -10, DETAIL_H + 16)
+		else
+			knowledgeScroll:SetPoint("BOTTOMRIGHT", pf, "BOTTOMRIGHT", -10, 8)
+		end
 		knowledgeChild:SetHeight(math.max(1, 10 - y))
 	end
 
@@ -1163,8 +1412,7 @@ local function buildClassPage(pf)
 			body:SetText(L["NoModulePageBody"])
 			for _, t in ipairs(toggles) do t.cb:Hide() end
 			detail:SetText("")
-			refreshTaught()
-			refreshKnowledge()
+			if pf._resize then pf._resize() else refreshKnowledge() end
 			return
 		end
 		local prof = ZSBT.db and ZSBT.db.profile
@@ -1175,28 +1423,18 @@ local function buildClassPage(pf)
 
 		local autoVetoed = cdb.VetoAuto and cdb.VetoAuto() == true
 		local lines = {
-			("|cFFFFD100Module:|r %s"):format(tostring(tag)),
-			("|cFFFFD100Auto-attacks:|r %s"):format(autoVetoed and "vetoed (class never swings)" or "allowed"),
-			("|cFFFFD100PLAYER_SWING:|r %s"):format(st and st.swingSupported and "available" or "unavailable (Retail)"),
-			("|cFFFFD100Inferred spell schools:|r %d"):format(st and st.learnedCount or 0),
-			("|cFFFFD100Casts tracked:|r %d pending / %d pet"):format(
+			L["This is what ZSBT knows about your class — the spells it can name and the timing it expects for damage over time."],
+			"",
+			("|cFFFFD100Active module:|r %s"):format(tostring(tag)),
+			("|cFFFFD100Auto-attacks:|r %s"):format(autoVetoed and L["hidden (this class never swings)"] or L["shown"]),
+			("|cFFFFD100Swing timer:|r %s"):format(st and st.swingSupported and L["available"] or L["not available on this client"]),
+			("|cFFFFD100Schools learned so far:|r %d"):format(st and st.learnedCount or 0),
+			("|cFFFFD100Casts being tracked:|r %d (plus %d pet casts)"):format(
 				st and st.pendingCasts or 0, st and st.petCasts or 0),
 		}
 		body:SetText(table.concat(lines, "\n"))
 
 		local d = {}
-		if st and type(st.learned) == "table" then
-			local names = {}
-			for sid, school in pairs(st.learned) do
-				local nm = ZSBT.CleanSpellName and ZSBT.CleanSpellName(sid) or tostring(sid)
-				names[#names + 1] = ("%s=%s"):format(tostring(nm), tostring(school))
-			end
-			table.sort(names)
-			if #names > 0 then
-				d[#d + 1] = L["Inferred (spells with no static school data):"]
-					.. " " .. table.concat(names, ", ")
-			end
-		end
 		if st and type(st.guardianUntil) == "table" then
 			local t = GetTime and GetTime() or 0
 			local g = {}
@@ -1209,10 +1447,33 @@ local function buildClassPage(pf)
 			d[#d + 1] = L["Active guardians:"] .. " " .. (#g > 0 and table.concat(g, ", ") or L["none"])
 		end
 		detail:SetText(table.concat(d, "\n"))
-		refreshTaught()
-		refreshKnowledge()
+		if pf._resize then pf._resize() else refreshKnowledge() end
 	end
 	pf:SetScript("OnShow", refresh)
+
+	-- Live re-layout while the window is being resized: text widths and
+	-- the tile column count all derive from the live page width.
+	pf._resize = function()
+		local w = math.max(200, math.floor((pf:GetWidth() or 700) - 40))
+		body:SetWidth(w)
+		detail:SetWidth(w)
+		-- Full-width rule centered under the title: re-derive the offsets
+		-- from the live page width (title sits at horizontal center).
+		local half = math.floor((pf:GetWidth() or 700) / 2)
+		knowledgeRule:ClearAllPoints()
+		knowledgeRule:SetPoint("TOPLEFT", knowledgeTitle, "BOTTOM", -(half - 4), -4)
+		knowledgeRule:SetPoint("TOPRIGHT", knowledgeTitle, "BOTTOM", half - 10, -4)
+		refreshKnowledge()
+		if flyoutBuilt and flyout:IsShown() then buildSpellList() end
+		-- Narrow pages: the drawer's right-side identity block would
+		-- collide with the field columns — drop it under 600px.
+		if detailPanel then
+			local roomy = (pf:GetWidth() or 700) >= 600
+			dW.bigIcon:SetShown(roomy)
+			dW.bigName:SetShown(roomy)
+			dW.bigMeta:SetShown(roomy)
+		end
+	end
 end
 
 local function buildDonatePage(pf)

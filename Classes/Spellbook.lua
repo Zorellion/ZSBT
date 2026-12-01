@@ -303,6 +303,19 @@ function Spellbook.ParseDesc(desc, spellId)
 			maskList[#maskList + 1] = m
 		end
 	end
+	-- Effect classification for the knowledge list's direct-cast rows:
+	-- a "cast" role spell that produces wounds or heals. Damage schools
+	-- or a literal damage figure mark a harm spell; heal verbs mark a
+	-- heal. Neither = utility (buff/CC/summon) — stays out of the list.
+	local harms = maskList ~= nil
+		or d:find("%d+ damage") ~= nil
+		or d:find("weapon damage") ~= nil
+		or d:find("melee damage") ~= nil
+		or d:find("ranged damage") ~= nil
+		or nil
+	local heals = (d:find("heals") ~= nil
+		or d:find("restores") ~= nil
+		or d:find("heal a friendly") ~= nil) or nil
 	return {
 		role = role,
 		duration = duration,
@@ -311,6 +324,8 @@ function Spellbook.ParseDesc(desc, spellId)
 		dotTotal = dotTotal,
 		dotDur = dotDur,
 		masks = maskList,
+		harms = harms,
+		heals = heals,
 	}
 end
 
@@ -636,6 +651,8 @@ function Spellbook:Scan()
 				rec.dotTotal = parsed.dotTotal
 				rec.dotDur = parsed.dotDur
 				rec.masks = parsed.masks
+				rec.harms = parsed.harms
+				rec.heals = parsed.heals
 			end
 		end
 		entries[e.sid] = rec
@@ -750,6 +767,8 @@ function Spellbook:Scan()
 							rec.dotTotal = parsed.dotTotal
 							rec.dotDur = parsed.dotDur
 							rec.masks = parsed.masks
+							rec.harms = parsed.harms
+							rec.heals = parsed.heals
 						end
 					end
 					entries[effSid] = rec
@@ -854,6 +873,34 @@ end
 function Spellbook:Masks()
 	ensureScanned(self)
 	return self._masks
+end
+
+-- { [sid] = rec } over entries whose description parsed periodic or
+-- channeled — the book-derived vocabulary, for the knowledge list's
+-- "derived" rows. UI-only: allocates freely.
+function Spellbook:PeriodicList()
+	ensureScanned(self)
+	local out = {}
+	for sid, rec in pairs(self._entries) do
+		if rec.role == "dot" or rec.role == "channel" then
+			out[sid] = rec
+		end
+	end
+	return out
+end
+
+-- { [sid] = rec } over entries whose description parsed as a direct
+-- harm or heal cast — the book-derived vocabulary for the knowledge
+-- list's Cast/Heal rows. UI-only: allocates freely.
+function Spellbook:CastList()
+	ensureScanned(self)
+	local out = {}
+	for sid, rec in pairs(self._entries) do
+		if rec.role == "cast" and (rec.harms or rec.heals) then
+			out[sid] = rec
+		end
+	end
+	return out
 end
 
 -- True when the current book derives at least one dot or channel —

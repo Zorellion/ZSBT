@@ -98,8 +98,20 @@ mod.castBudgetNames = {
 	["Seed of Corruption"] = 8,
 }
 
-mod.exclude = {
+-- Self-inflicted damage: wounds the spell deals to the CASTER. These
+-- route to the incoming scroll (named while enabled on the Class page).
+-- Health Funnel stays in mod.exclude too — exclusion suppresses OUTGOING
+-- naming (the pending-cast/derived claims that misnamed enemy wounds),
+-- while selfDamage adds the incoming route. It's a channel: its drain
+-- ticks ride a rolling live-stamp window in the collector.
+mod.selfDamage = {
 	"Health Funnel",
+}
+
+mod.exclude = {
+	-- Health Funnel is NOT excluded: it heals the pet (outgoing heal
+	-- path names via the cast anchor); its self-damage half still
+	-- routes via mod.selfDamage, which stamps independent of exclusion.
 	"Life Tap",
 	"Fear",
 	"Howl of Terror",
@@ -216,6 +228,14 @@ end
 
 mod.toggles = {
 	namePetMelee = true,
+}
+
+-- Own castable buffs — auraRules-seeded; Class-page show/hide tiles.
+-- Utility auras (Unending Breath, Detect Invisibility) are not
+-- reported as gain/fade on Forever — excluded from tracking.
+mod.buffs = {
+	"Demon Skin", "Demon Armor", "Fel Armor", "Soul Link",
+	"Shadow Ward",
 }
 
 ZSBT.ClassDB.Register("WARLOCK", mod)

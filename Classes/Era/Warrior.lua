@@ -143,5 +143,13 @@ mod.toggles = {
 	namePetMelee = true,
 }
 
+-- Own castable buffs — auraRules-seeded; Class-page show/hide tiles.
+mod.buffs = {
+	"Battle Shout", "Commanding Shout", "Bloodrage", "Berserker Rage",
+	"Shield Block", "Last Stand", "Shield Wall", "Recklessness",
+	"Death Wish", "Sweeping Strikes", "Retaliation",
+	"Battle Stance", "Defensive Stance", "Berserker Stance",
+}
+
 ZSBT.ClassDB.Register("WARRIOR", mod)
 return mod

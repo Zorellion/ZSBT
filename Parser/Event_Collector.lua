@@ -1088,6 +1088,64 @@ local function dotEntrySchoolEq(decl, school)
 	return decl == school
 end
 
+-- Override-aware school read: a user-set school override (audit-driven
+-- composite-school fixes) beats the module declaration; declared tables
+-- and scalars both pass through unchanged.
+local function dotEntrySchool(entry)
+	if not (ZSBT.ClassDB and ZSBT.ClassDB.EntryField) then
+		return entry and entry.school
+	end
+	return ZSBT.ClassDB.EntryField(entry, "school", entry and entry.school)
+end
+
+-- Self-inflicted damage (Life Tap-style drains): name-keyed module
+-- entries the collector routes to incoming instead of excluding.
+local function selfDamageEntryForSpellId(spellId)
+	if type(spellId) ~= "number" then return nil end
+	local ClassDB = ZSBT.ClassDB
+	if ClassDB and ClassDB.SelfDamageEntry then
+		return ClassDB.SelfDamageEntry(spellId)
+	end
+	return nil
+end
+
+-- "you"/"yourself"/the player's own name in a combat-log chat target —
+-- the mark of a self-inflicted wound line.
+-- A disabled ranged entry (Class page) must not claim wounds through the
+-- wand or pending-cast paths — name-keyed like dots/channels.
+local function rangedNameEnabledOk(spellId)
+	if not (ZSBT.ClassDB and ZSBT.ClassDB.PreferRangedLine
+		and ZSBT.ClassDB.NameEnabled) then return true end
+	if not ZSBT.ClassDB.PreferRangedLine(spellId) then return true end
+	local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+	if type(sn) ~= "string" then return true end
+	if sn:find("(", 1, true) then
+		sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+	end
+	return ZSBT.ClassDB.NameEnabled(sn) ~= false
+end
+
+-- Same kill switch for ANY cast/heal claim: the Class page's derived
+-- Cast/Heal rows write the same name-keyed override, so a disabled
+-- spell can claim neither wounds nor heals through any path.
+local function claimNameEnabledOk(spellId)
+	if not (ZSBT.ClassDB and ZSBT.ClassDB.NameEnabled) then return true end
+	local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+	if type(sn) ~= "string" then return true end
+	if sn:find("(", 1, true) then
+		sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+	end
+	return ZSBT.ClassDB.NameEnabled(sn) ~= false
+end
+
+local function isSelfChatTarget(targetName)
+	if type(targetName) ~= "string" then return false end
+	local tl = targetName:lower()
+	if tl == "you" or tl == "yourself" then return true end
+	local pn = UnitName and UnitName("player")
+	return ZSBT.IsSafeString(pn) and targetName == pn or false
+end
+
 local function isKnownPeriodicSpellId(spellId)
 	if type(spellId) ~= "number" then return false end
 	local ClassDB = ZSBT.ClassDB
@@ -1213,7 +1271,7 @@ end
 -- to disprove, not proof: stay permissive so undeclared dots still claim.
 local function dotSchoolFitsWound(spellId, school)
 	local entry = dotEntryForSpellId(spellId)
-	local decl = entry and entry.school
+	local decl = dotEntrySchool(entry)
 	if decl == nil then
 		local sb = ZSBT.Spellbook
 		local rec = sb and sb.Entry and sb:Entry(spellId) or nil
@@ -1269,6 +1327,16 @@ local DOT_DEFAULT_TICK_INTERVAL = 2.0
 -- Prefer the spellbook-derived interval (the client's own description
 -- states the tick rate); fall back to the module entry's, then default.
 local function dotTickInterval(spellId, entry)
+	-- Explicit user interval override wins over every derived source —
+	-- the knob exists to pin a spell whose learned/book cadence is wrong.
+	-- (EntryField returns the declared value too, so only an ov-versus-
+	-- declared difference counts as an override here.)
+	if entry and ZSBT.ClassDB and ZSBT.ClassDB.EntryField then
+		local ov = ZSBT.ClassDB.EntryField(entry, "interval", nil)
+		if type(ov) == "number" and ov > 0 and ov ~= entry.interval then
+			return ov, true
+		end
+	end
 	local sb = ZSBT.Spellbook
 	local rec = sb and sb.Entry and sb:Entry(spellId) or nil
 	if rec and type(rec.interval) == "number" and rec.interval > 0 then
@@ -1528,7 +1596,16 @@ local function matchOutgoingHotTick(self, unit, t)
 		local okU, res = pcall(UnitIsUnit, unit, "player")
 		if okU then
 			local okC, eq = pcall(_secTrue, res)
-			if okC and eq == true then return nil, nil, "self" end
+			-- Forever never re-reports a self-heal under unit=player — it
+			-- only arrives as target/softfriend/softinteract — so the
+			-- "already rendered" assumption fails and the gate swallows
+			-- self-cast HoTs whole. Let them claim outgoing there; the
+			-- alias dedup still collapses any re-reports.
+			if okC and eq == true
+				and not (ZSBT.ClassDB and ZSBT.ClassDB.IsForever
+					and ZSBT.ClassDB.IsForever()) then
+				return nil, nil, "self"
+			end
 		end
 	end
 	-- An attackable unit cannot receive the player's healing; if it
@@ -1567,23 +1644,19 @@ local function matchOutgoingHotTick(self, unit, t)
 		return nil, nil, "noline"
 	end
 	local claimAt = peekAt or t
-	-- A "heal" line is a direct heal of ours (SPELL_HEAL). Name it via
-	-- the cast window when a recent player cast exists.
-	if nearKind == "heal" then
-		local dsid = 0
-		if self._lastPlayerSpellAt and self._lastPlayerSpellId then
-			local age = t - self._lastPlayerSpellAt
-			if age >= 0 and age <= 1.5 then
-				dsid = self._lastPlayerSpellId
-			end
-		end
-		if dsid == 0 and not unnamedHealsAllowed() then
-			-- Suppressed, not emitted: do not poison the dedup map or
-			-- the real UC for this heal drops against a phantom claim.
+	-- Forever reports periodic heals as plain "heal" lines, so the
+	-- armed-hot scan runs for both kinds: a phase-locked rec must claim
+	-- its tick before the cast window can misattribute it to the
+	-- freshest heal cast (observed: every Rejuvenation tick named after
+	-- a chain-cast Healing Touch).
+	local recs = self._hotRecs
+	local hasRecs = type(recs) == "table" and next(recs) ~= nil
+	if nearKind ~= "heal" and not hasRecs then
+		if not unnamedHealsAllowed() then
 			return nil, nil, "unnamed"
 		end
 		noteHealClaim(self, unit, claimAt)
-		return dsid, false, nil
+		return 0, true, nil -- proven ours, nothing armed to name it
 	end
 	-- "hot" line: a periodic heal of ours (SPELL_PERIODIC_HEAL).
 	-- Naming: recs+cadence pick which armed hot ticked. Established ticks
@@ -1592,57 +1665,55 @@ local function matchOutgoingHotTick(self, unit, t)
 	-- Tick state keys on the underlying unit, not the token: the same
 	-- heal can report under aliased tokens (partyN AND targettarget when
 	-- the mob targets that member) — GUID collapses them to one state.
-	local recs = self._hotRecs
-	if type(recs) ~= "table" or next(recs) == nil then
-		if not unnamedHealsAllowed() then
-			return nil, nil, "unnamed"
-		end
-		noteHealClaim(self, unit, claimAt)
-		return 0, true, nil -- proven ours, nothing armed to name it
-	end
-	local key = unit
-	if UnitGUID then
-		local okG, g = pcall(UnitGUID, unit)
-		if okG and ZSBT.IsSafeString and ZSBT.IsSafeString(g) then
-			key = g
-		end
-	end
-	local st = self._hotTickState
-	if type(st) ~= "table" then st = {} ; self._hotTickState = st end
-	local us = st[key]
-	if type(us) ~= "table" then us = {} ; st[key] = us end
-	local prof = ZSBT.db and ZSBT.db.profile
-	local learnedPer = type(prof) == "table" and prof.learnedHotPeriods or nil
+	local us, learnedPer, prof
 	local cadSid, cadScore = nil, nil
 	local firstSid, firstDelta = nil, nil
 	local liveCount, singleSid = 0, nil
-	for sid, rec in pairs(recs) do
-		if t > (rec.expiresAt or 0) then
-			recs[sid] = nil
-			us[sid] = nil
-		else
-			liveCount = liveCount + 1
-			singleSid = sid
-			local ts = us[sid]
-			-- Learned period (confirmed tick gaps this session, then
-			-- persisted) outranks module/book intervals — the model
-			-- adapts to what this client actually schedules, same as
-			-- the DoT learner.
-			local tsPer = (type(ts) == "table" and type(ts.period) == "number"
-				and ts.period > 0) and ts.period or nil
-			local iv = tsPer or (learnedPer and learnedPer[sid])
-				or rec.interval or HOT_DEFAULT_TICK_INTERVAL
-			local lastAt = (type(ts) == "table") and ts.lastAt or nil
-			if type(lastAt) == "number" then
-				local dt = t - lastAt
-				if dt >= (iv * 0.55) and dt <= (iv * 2.5) then
-					local score = math.abs(dt - iv)
-					if cadScore == nil or score < cadScore then
-						cadSid, cadScore = sid, score
+	if hasRecs then
+		local key = unit
+		if UnitGUID then
+			local okG, g = pcall(UnitGUID, unit)
+			if okG and ZSBT.IsSafeString and ZSBT.IsSafeString(g) then
+				key = g
+			end
+		end
+		local st = self._hotTickState
+		if type(st) ~= "table" then st = {} ; self._hotTickState = st end
+		us = st[key]
+		if type(us) ~= "table" then us = {} ; st[key] = us end
+		prof = ZSBT.db and ZSBT.db.profile
+		learnedPer = type(prof) == "table" and prof.learnedHotPeriods or nil
+		for sid, rec in pairs(recs) do
+			if t > (rec.expiresAt or 0) then
+				recs[sid] = nil
+				us[sid] = nil
+			else
+				liveCount = liveCount + 1
+				singleSid = sid
+				local ts = us[sid]
+				-- Learned period (confirmed tick gaps this session, then
+				-- persisted) outranks module/book intervals — the model
+				-- adapts to what this client actually schedules, same as
+				-- the DoT learner.
+				local tsPer = (type(ts) == "table" and type(ts.period) == "number"
+					and ts.period > 0) and ts.period or nil
+				local iv = tsPer or (learnedPer and learnedPer[sid])
+					or rec.interval or HOT_DEFAULT_TICK_INTERVAL
+				local lastAt = (type(ts) == "table") and ts.lastAt or nil
+				local applyAt = rec.appliedAt
+				if type(lastAt) == "number" then
+					local dt = t - lastAt
+					if dt >= (iv * 0.55) and dt <= (iv * 2.5) then
+						local score = math.abs(dt - iv)
+						if cadScore == nil or score < cadScore then
+							cadSid, cadScore = sid, score
+						end
 					end
 				end
-			else
-				local applyAt = rec.appliedAt
+				-- A recast reseeds appliedAt and realigns the tick phase —
+				-- lastAt+iv keeps the OLD phase and would miss the realigned
+				-- ticks. Phase-check against the current appliedAt for both
+				-- first and established ticks.
 				if type(applyAt) == "number" and t >= applyAt then
 					local phase = (t - applyAt) % iv
 					local delta = math.min(phase, iv - phase)
@@ -1653,16 +1724,51 @@ local function matchOutgoingHotTick(self, unit, t)
 				end
 			end
 		end
-	end
-	if next(recs) == nil then
-		self._hotRecs = nil
-		self._hotTickState = nil
+		if next(recs) == nil then
+			self._hotRecs = nil
+			self._hotTickState = nil
+		end
 	end
 	-- Exactly one live hot + a proven periodic-heal line: the tick IS
 	-- that spell even when cadence/phase misses (a wrong seeded interval
 	-- would otherwise silently drop every tick).
 	local sid = cadSid or firstSid
-	if sid == nil and liveCount == 1 then sid = singleSid end
+	if nearKind == "heal" then
+		-- A "heal" line is normally a direct heal (SPELL_HEAL) — but a
+		-- phase-locked tick of an armed hot wins first. The loose cadence
+		-- window is deliberately excluded: a direct heal landing inside it
+		-- would steal the hot's name just as blindly.
+		local tight = (cadScore ~= nil and cadScore <= HOT_PHASE_JITTER and cadSid)
+			or firstSid
+		if tight ~= nil and not claimNameEnabledOk(tight) then
+			-- A proven tick of a disabled spell must not fall through
+			-- to the dsid path and wear another cast's name.
+			return nil, nil, "unnamed"
+		end
+		if tight == nil then
+			local dsid = 0
+			if self._lastPlayerSpellAt and self._lastPlayerSpellId then
+				local age = t - self._lastPlayerSpellAt
+				if age >= 0 and age <= 1.5 then
+					dsid = self._lastPlayerSpellId
+				end
+			end
+			if dsid ~= 0 and not claimNameEnabledOk(dsid) then dsid = 0 end
+			if dsid == 0 and not unnamedHealsAllowed() then
+				-- Suppressed, not emitted: do not poison the dedup map or
+				-- the real UC for this heal drops against a phantom claim.
+				return nil, nil, "unnamed"
+			end
+			noteHealClaim(self, unit, claimAt)
+			return dsid, false, nil
+		end
+		sid = tight
+	elseif sid == nil and liveCount == 1 then
+		sid = singleSid
+	end
+	if type(sid) == "number" and sid ~= 0 and not claimNameEnabledOk(sid) then
+		return nil, nil, "unnamed"
+	end
 	if sid == nil then
 		if not unnamedHealsAllowed() then
 			return nil, nil, "unnamed"
@@ -1674,7 +1780,13 @@ local function matchOutgoingHotTick(self, unit, t)
 	local period = nil
 	if type(prev) == "table" and type(prev.lastAt) == "number" then
 		local gap = t - prev.lastAt
-		if gap > 0.3 and gap < 6 then
+		-- Learn only plausible tick gaps: a misclaimed direct heal or a
+		-- recast realignment yields an off-interval gap whose adoption
+		-- would poison every subsequent phase check this session.
+		local ivL = (recs and recs[sid] and recs[sid].interval)
+			or (type(prev.period) == "number" and prev.period > 0 and prev.period)
+			or HOT_DEFAULT_TICK_INTERVAL
+		if gap > ivL * 0.8 and gap < ivL * 1.3 then
 			period = (type(prev.period) == "number" and prev.period > 0)
 				and (prev.period * 0.6 + gap * 0.4) or gap
 			if prof then
@@ -1814,8 +1926,9 @@ local function resolveOffTargetDot(self, unit, t, school)
 		-- Undeclared dots keep the cast/tooltip veto, plus the module
 		-- dotGuard hook so pet-school strays stay out here too.
 		local dent = dotEntryForSpellId(sid)
-		if dent and dent.school ~= nil then
-			if dotEntrySchoolEq(dent.school, school) ~= true then return end
+		local ds = dotEntrySchool(dent)
+		if ds ~= nil then
+			if dotEntrySchoolEq(ds, school) ~= true then return end
 		elseif not castSchoolOk(self, sid, school) then
 			return
 		end
@@ -2536,9 +2649,9 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 				-- a ~1s interval would accept nearly every wound's phase —
 				-- including it here only manufactures collisions.
 				rejChan = rejChan + 1
-			elseif entry.school and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school) and dotEntrySchoolEq(entry.school, school) == false then
+			elseif dotEntrySchool(entry) and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school) and dotEntrySchoolEq(dotEntrySchool(entry), school) == false then
 				rejSchool = rejSchool + 1
-			elseif pendingPet ~= nil and entry.school and ZSBT.IsSafeNumber(school) and dotEntrySchoolEq(entry.school, school) == true then
+			elseif pendingPet ~= nil and dotEntrySchool(entry) and ZSBT.IsSafeNumber(school) and dotEntrySchoolEq(dotEntrySchool(entry), school) == true then
 				-- Wound is contested by a proven pet claim: don't let a
 				-- same-school dot steal it. Falls through to the pet path.
 				rejSchool = rejSchool + 1
@@ -2800,6 +2913,76 @@ local function pickDotForWound(self, t, school, amount, isCrit)
 	return getMostRecentPeriodicSpellIdForSchool(self, t, school)
 end
 
+-- Weapon-enchant gates for proc riders (r.enchant / r.imbue /
+-- r.enchantType): era poisons and shaman weapon imbues live on the
+-- weapon, not the aura list. C_Item.GetWeaponEnchantInfo reports each
+-- melee hand's enchant (enchantType 2 = Temporary: poisons; 3 = Imbue:
+-- shaman weapon buffs), named via C_Item.GetEnchantInfo(enchantID).
+-- Names compare engine-side only; a missing API or unreadable name
+-- fails closed — the rider simply cannot claim. Result is cached 0.5s
+-- so a wound burst re-reads once.
+local _enchCache = nil
+local function weaponEnchantList()
+	local gi = C_Item and C_Item.GetWeaponEnchantInfo
+	if type(gi) ~= "function" then return nil end
+	local now = GetTime()
+	if _enchCache and (now - _enchCache.t) < 0.5 then
+		return _enchCache.list
+	end
+	local list = nil
+	for slot = 0, 1 do
+		local ok, arr = pcall(gi, slot)
+		if ok and type(arr) == "table" then
+			for _, e in ipairs(arr) do
+				if type(e) == "table" and e.hasEnchant == true
+					and type(e.enchantID) == "number" then
+					local nm = nil
+					local gei = C_Item and C_Item.GetEnchantInfo
+					if type(gei) == "function" then
+						local okN, info = pcall(gei, e.enchantID)
+						if okN and type(info) == "table"
+							and type(info.name) == "string" then
+							nm = info.name
+						end
+					end
+					if nm and (not ZSBT.IsSafeString or ZSBT.IsSafeString(nm)) then
+						list = list or {}
+						list[#list + 1] = { name = nm, etype = e.enchantType }
+					end
+				end
+			end
+		end
+	end
+	_enchCache = { t = now, list = list }
+	return list
+end
+
+-- Enchant names carry rank numerals ("Instant Poison V") — accept the
+-- declared name as either side's exact match or space-trimmed prefix.
+local function enchantNameMatches(got, want)
+	if got == want then return true end
+	return got:sub(1, #want + 1) == want .. " "
+		or want:sub(1, #got + 1) == got .. " "
+end
+
+local function weaponHasEnchant(want, wantType)
+	if type(want) ~= "string" then return false end
+	local list = weaponEnchantList()
+	if type(list) ~= "table" then return false end
+	for _, e in ipairs(list) do
+		if enchantNameMatches(e.name, want) then
+			local et = e.etype
+			if wantType == nil or et == wantType then return true end
+			if type(wantType) == "table" then
+				for _, tv in ipairs(wantType) do
+					if tv == et then return true end
+				end
+			end
+		end
+	end
+	return false
+end
+
 -- Proc riders (mod.procRiders): guaranteed on-attack procs that fire no
 -- cast record (Flametongue Weapon procs on EVERY weapon attack). The
 -- evidence bar for naming a wound: school matches the rider, a school-1
@@ -2816,15 +2999,98 @@ local function pickProcRider(self, t, school)
 		return nil
 	end
 	if autoContested(self, t) then return nil end
+	local sb = ZSBT.Spellbook
 	local last = self._procRiderLast
 	for _, r in ipairs(riders) do
-		if type(r) == "table" and type(r.sid) == "number"
-			and dotEntrySchoolEq(r.school, school) == true then
-			local lastAt = last and last[r.sid]
-			if not (type(lastAt) == "number" and (t - lastAt) < (r.minGap or 0.30)) then
-				if type(last) ~= "table" then last = {} ; self._procRiderLast = last end
-				last[r.sid] = t
-				return r.sid
+		if type(r) == "table" and dotEntrySchoolEq(r.school, school) == true then
+			-- Era riders are name-primary (rank sids vary): `name`
+			-- resolves through the spellbook; `nameOf(self, t)` lets the
+			-- module pick among candidates by live state (the active
+			-- seal) — nil means the rider is off for this wound.
+			local sid = r.sid
+			local claimName = nil
+			if sid == nil and type(r.nameOf) == "function" then
+				local okN, nm = pcall(r.nameOf, self, t)
+				if okN and type(nm) == "string" then claimName = nm end
+				sid = claimName ~= nil
+					and (sb and sb.IdForName and sb:IdForName(claimName)) or nil
+			elseif sid == nil and type(r.name) == "string" then
+				claimName = r.name
+				sid = sb and sb.IdForName and sb:IdForName(r.name) or nil
+			end
+			if sid and claimName ~= nil and ZSBT.ClassDB
+				and ZSBT.ClassDB.NameEnabled
+				and not ZSBT.ClassDB.NameEnabled(claimName) then
+				sid = nil
+			end
+			-- Live-state gates: r.enchant (string|true) requires the
+			-- name as a weapon enchant (poisons/imbues never touch the
+			-- aura list); r.enchantType / r.imbue restricts the kind
+			-- (3 = shaman imbue). r.aura (string|true) requires the
+			-- name as a live player buff (seals). Both fail closed.
+			if sid and r.enchant ~= nil and r.enchant ~= false then
+				local want = (type(r.enchant) == "string") and r.enchant or claimName
+				local wt = r.enchantType
+				if wt == nil and r.imbue == true then wt = 3 end
+				if not weaponHasEnchant(want, wt) then sid = nil end
+			end
+			if sid and r.aura ~= nil and r.aura ~= false then
+				local want = (type(r.aura) == "string") and r.aura or claimName
+				local find = C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
+				if type(find) ~= "function" or type(want) ~= "string" then
+					sid = nil
+				else
+					local okA, a = pcall(find, "player", want, "HELPFUL|PLAYER")
+					if not (okA and a ~= nil) then sid = nil end
+				end
+			end
+			if type(sid) == "number" then
+				local lastAt = last and last[sid]
+				if not (type(lastAt) == "number" and (t - lastAt) < (r.minGap or 0.30)) then
+					if type(last) ~= "table" then last = {} ; self._procRiderLast = last end
+					last[sid] = t
+					return sid
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Reflective damage (mod.reflective): wounds the player's own buffs
+-- deal to whatever strikes them — Retribution Aura, Holy Shield,
+-- Thorns, Lightning Shield. No cast record exists (the buff was cast
+-- minutes ago and the proc is not a cast), so the evidence bar is: the
+-- buff is verifiably on the player RIGHT NOW via engine-side aura
+-- compare, and the wound's school matches the declaration. Claims
+-- name-primary: `aura` is the buff name checked (defaults to the first
+-- declared name); the emit sid resolves through the spellbook — a
+-- spell the player never learned fails the aura check anyway.
+local function pickReflective(self, t, school)
+	local mod = ZSBT.ClassDB and ZSBT.ClassDB.ActiveModule
+		and ZSBT.ClassDB.ActiveModule()
+	local list = mod and mod.reflective
+	if type(list) ~= "table" then return nil end
+	if not (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)) then return nil end
+	local find = C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName or nil
+	if type(find) ~= "function" then return nil end
+	local sb = ZSBT.Spellbook
+	for _, r in ipairs(list) do
+		if type(r) == "table" and dotEntrySchoolEq(r.school, school) == true then
+			local nm = (type(r.names) == "table" and r.names[1]) or r.name
+			local auraName = r.aura or nm
+			if type(auraName) == "string" and type(nm) == "string" then
+				local okA, a = pcall(find, "player", auraName, "HELPFUL|PLAYER")
+				if okA and a ~= nil then
+					local sid = nil
+					if ZSBT.ClassDB and ZSBT.ClassDB.NameEnabled
+						and not ZSBT.ClassDB.NameEnabled(nm) then
+						sid = nil
+					else
+						sid = sb and sb.IdForName and sb:IdForName(nm) or nil
+					end
+					if type(sid) == "number" then return sid end
+				end
 			end
 		end
 	end
@@ -2885,6 +3151,7 @@ local function pickWandShot(self, t, school)
 		if dt < 0 or dt > 3.00 then return nil end
 	end
 	if not ZSBT.ClassDB.PreferRangedLine(sid) then return nil end
+	if not rangedNameEnabledOk(sid) then return nil end
 	local zbt = ZSBT.ZBattleText
 	if not (zbt and zbt.PeekDamageLine) then return nil end
 	if zbt:PeekDamageLine(t, 0.35, { ranged = true }, true) == nil then return nil end
@@ -3445,7 +3712,8 @@ claimSignature = function(self, tNow, hitSchool)
 				if type(links) == "table" then
 					for procSid, strength in pairs(links) do
 						if type(procSid) == "number"
-							and (excl == nil or excl(procSid) ~= true) then
+							and (excl == nil or excl(procSid) ~= true)
+							and claimNameEnabledOk(procSid) then
 							local rec = sb:Entry(procSid)
 							local facts = SpellFacts(procSid)
 							local bind = sigBindings(self)[trig]
@@ -3638,7 +3906,9 @@ consumeBestPendingCast = function(self, tNow, wantSpellId, maxWindowSec, doConsu
 		-- so a wound can never legitimately wear them — the record stays
 		-- queued for expiry but is skipped as a match.
 		if c and c.at and c.spellId
-			and (excl == nil or excl(c.spellId) ~= true) then
+			and (excl == nil or excl(c.spellId) ~= true)
+			and rangedNameEnabledOk(c.spellId)
+			and claimNameEnabledOk(c.spellId) then
 			if (not wantSpellId) or c.spellId == wantSpellId then
 				if castSchoolOk(self, c.spellId, hitSchool) then
 					local dt = tNow - c.at
@@ -3732,6 +4002,13 @@ end
 -- consumed a second time by a later hit.
 miwClaim = function(self, lastId, lastAt, t, school)
 	if not channelTickFloorOk(lastId, t - lastAt) then return nil end
+	-- No-damage casts (heals, buffs — refused at enqueue) still hold the
+	-- last-cast anchor for heal-line naming; the anchor must not flip
+	-- into a damage claim. Rejuvenation claiming Wrath wounds was the
+	-- observed leak.
+	local mf = SpellFacts and SpellFacts(lastId)
+	if mf and mf.damages == false then return nil end
+	if not claimNameEnabledOk(lastId) then return nil end
 	local n = castClaimGet(self, lastId, lastAt)
 	local budget = 1
 	if ZSBT.ClassDB and ZSBT.ClassDB.CastBudget then
@@ -3894,6 +4171,17 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 
 	if unit == "player" then
 		self._castToken = (self._castToken or 0) + 1
+		-- Self-damage anchor: drains live in mod.exclude (they must never
+		-- name outgoing wounds), so the excluded gate below skips their
+		-- last-cast stamp — keep a dedicated stamp for incoming routing.
+		local sdSidNum = tonumber(spellId) or spellId
+		local sdCast = ZSBT.ClassDB and ZSBT.ClassDB.SelfDamageEntry
+			and ZSBT.ClassDB.SelfDamageEntry(sdSidNum)
+		if sdCast then
+			self._lastSelfDamageSid = sdSidNum
+			self._lastSelfDamageName = sdCast._canon or sdCast.names[1]
+			self._lastSelfDamageAt = now()
+		end
 		-- Excluded casts (hidden applicators, zero-damage abilities) never
 		-- name wounds, so they must not become the last-cast anchor either
 		-- — every recency/pin path reads this stamp and a ~1s applicator
@@ -4024,10 +4312,16 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 			if he then
 				local sb = ZSBT.Spellbook
 				local sbRec = sb and sb.Entry and sb:Entry(spellId) or nil
-				local iv = (sbRec and type(sbRec.interval) == "number" and sbRec.interval > 0 and sbRec.interval)
+				local ef = ZSBT.ClassDB.EntryField
+				-- User overrides pin the learned/book cadence, same as dots.
+				local ovI = ef and ef(he, "interval", nil)
+				local ovD = ef and ef(he, "duration", nil)
+				local iv = (type(ovI) == "number" and ovI > 0 and ovI ~= he.interval and ovI)
+					or (sbRec and type(sbRec.interval) == "number" and sbRec.interval > 0 and sbRec.interval)
 					or (type(he.interval) == "number" and he.interval > 0 and he.interval)
 					or HOT_DEFAULT_TICK_INTERVAL
-				local dur = (type(he.duration) == "number" and he.duration > 0 and he.duration) or 15
+				local dur = (type(ovD) == "number" and ovD > 0 and ovD ~= he.duration and ovD)
+					or (type(he.duration) == "number" and he.duration > 0 and he.duration) or 15
 				local recs = self._hotRecs
 				if not recs then recs = {} ; self._hotRecs = recs end
 				recs[spellId] = {
@@ -4035,6 +4329,17 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 					interval = iv,
 					expiresAt = self._lastPlayerSpellAt + dur + 1.5,
 				}
+				-- A recast realigns the tick phase: per-unit lastAt anchors
+				-- stamped on the old phase would produce a cross-reseed gap
+				-- that the period learner adopts as a real tick interval.
+				local stS = self._hotTickState
+				if type(stS) == "table" then
+					for _, usS in pairs(stS) do
+						if type(usS) == "table" and type(usS[spellId]) == "table" then
+							usS[spellId].lastAt = nil
+						end
+					end
+				end
 				auditNote("AUDHSEED sid=%s iv=%s dur=%s", 
 					tostring(spellId), tostring(iv), tostring(dur))
 			end
@@ -4299,6 +4604,11 @@ function Collector:handleChatSelfDamage(event, msg)
 	end
 	local dl = OutDbgLevel()
 	local quietMode = isQuietOutgoingWhenIdle()
+	if isSafeMsg and ZSBT._ucDropTrace == true and ZSBT.ZBattleText and ZSBT.ZBattleText.FileLog then
+		if msg:find(" you ", 1, true) or msg:find(" you.", 1, true) or msg:find("you for", 1, true) or msg:find("You suffer", 1, true) then
+			ZSBT.ZBattleText:FileLog("SDMG_IN evt=%s msg=%s", tostring(event), tostring(msg:sub(1, 140)))
+		end
+	end
 
 	-- In instances, some clients can mark chat combat messages as secret/unsafe.
 	-- We still want outgoing numbers when "Your ..." messages are available, but we
@@ -4312,6 +4622,41 @@ function Collector:handleChatSelfDamage(event, msg)
 			return
 		end
 		local tNow = now()
+		local sdU = nil
+		if type(self._lastSelfDamageSid) == "number"
+			and (now() - (self._lastSelfDamageAt or 0)) <= 2.5 then
+			sdU = ZSBT.ClassDB and ZSBT.ClassDB.SelfDamageEntry
+				and ZSBT.ClassDB.SelfDamageEntry(self._lastSelfDamageSid)
+		end
+		local zl = ZSBT.ZBattleText
+		if zl and zl.FileLog then
+			zl:FileLog("SDMG_UNSAFE sdSid=%s sd=%s", tostring(self._lastSelfDamageSid), tostring(sdU ~= nil))
+		end
+		if sdU then
+			-- "Your <drain> hits you for N" with an unparseable payload: the
+			-- last-cast stamp still carries the identity — route incoming.
+			local okM, amountText = pcall(string.match, msg, "(%d[%d,]*)")
+			local amount = nil
+			if okM and amountText then
+				local okA, rA = pcall(parseAmountFromChat, amountText)
+				amount = okA and rA or nil
+			end
+			if amount and amount > 0 then
+				local enabled = ZSBT.ClassDB.EntryEnabled(sdU) ~= false
+				emit("COMBAT_TEXT_DAMAGE", {
+					timestamp = now(),
+					amount = amount,
+					amountText = tostring(amount),
+					isSecret = false,
+					spellId = enabled and self._lastSelfDamageSid or nil,
+					spellName = enabled and (sdU._canon or sdU.names[1]) or nil,
+					targetName = safeUnitName("player"),
+					isCrit = false,
+					isPeriodic = false,
+				})
+			end
+			return
+		end
 		local token = self._castToken
 		if not token or not self._lastPlayerSpellAt or not self._lastPlayerSpellId then
 			return
@@ -4425,6 +4770,31 @@ function Collector:handleChatSelfDamage(event, msg)
 			local tNow = now()
 			local amount = parseAmountFromChat(amountText)
 			if amount and amount > 0 then
+				-- Self-drain ticks ("You suffer N damage from your Health
+				-- Funnel") are incoming, not outgoing — intercept before
+				-- the periodic emit claims them.
+				local sdE = ZSBT.ClassDB and ZSBT.ClassDB.SelfDamageEntry
+					and ZSBT.ClassDB.SelfDamageEntry(spellName)
+				local zl3 = ZSBT.ZBattleText
+				if zl3 and zl3.FileLog and (sdE or isSelfChatTarget(targetName)) then
+					zl3:FileLog("SDMG_PER spell=%s tgt=%s sd=%s self=%s",
+						tostring(spellName), tostring(targetName), tostring(sdE ~= nil), tostring(isSelfChatTarget(targetName)))
+				end
+				if sdE and isSelfChatTarget(targetName) then
+					local enabled = ZSBT.ClassDB.EntryEnabled(sdE) ~= false
+					emit("COMBAT_TEXT_DAMAGE", {
+						timestamp = tNow,
+						amount = amount,
+						amountText = tostring(amount),
+						isSecret = false,
+						spellId = enabled and resolveRecentSpellIdByName(self, spellName, tNow) or nil,
+						spellName = enabled and (sdE._canon or sdE.names[1]) or nil,
+						targetName = safeUnitName("player"),
+						isCrit = false,
+						isPeriodic = true,
+					})
+					return
+				end
 				local spellId = resolveRecentSpellIdByName(self, spellName, tNow)
 				emit("OUTGOING_DAMAGE_COMBAT", {
 					timestamp = tNow,
@@ -4555,6 +4925,36 @@ function Collector:handleChatSelfDamage(event, msg)
 	end
 
 	local tNow = now()
+	-- Self-inflicted damage: "Your Life Tap hits you for N" names the
+	-- caster as the target — route it to the incoming emit (named while
+	-- enabled) before the token/exclusion gates can drop or claim it.
+	local sdEntry = nil
+	if ZSBT.ClassDB and ZSBT.ClassDB.SelfDamageEntry and type(spellName) == "string" then
+		sdEntry = ZSBT.ClassDB.SelfDamageEntry(spellName)
+	end
+	local zl4 = ZSBT.ZBattleText
+	if zl4 and zl4.FileLog and (sdEntry or isSelfChatTarget(targetName)) then
+		zl4:FileLog("SDMG_HIT spell=%s tgt=%s sd=%s self=%s amt=%s",
+			tostring(spellName), tostring(targetName), tostring(sdEntry ~= nil), tostring(isSelfChatTarget(targetName)), tostring(amountText))
+	end
+	if sdEntry and isSelfChatTarget(targetName) then
+		local amount = parseAmountFromChat(amountText)
+		if amount and amount > 0 then
+			local enabled = ZSBT.ClassDB.EntryEnabled(sdEntry) ~= false
+			emit("COMBAT_TEXT_DAMAGE", {
+				timestamp = tNow,
+				amount = amount,
+				amountText = tostring(amount),
+				isSecret = false,
+				spellId = enabled and resolveRecentSpellIdByName(self, spellName, tNow) or nil,
+				spellName = enabled and (sdEntry._canon or sdEntry.names[1]) or nil,
+				targetName = safeUnitName("player"),
+				isCrit = isCritChatMessage(msg) == true,
+				isPeriodic = false,
+			})
+		end
+		return
+	end
 	local token = self._castToken
 	if not token or not self._lastPlayerSpellAt or not self._lastPlayerSpellId then
 		return
@@ -4868,6 +5268,16 @@ function Collector:handleCombatTextUpdate(arg1)
 			outgoingSpellId = pickDotForWound(self, tNow, school, rawAmount, isCrit)
 		end
 
+		-- Self-inflicted damage (Life Tap-style drains): the wound lands
+		-- on the caster, so it is never an outgoing claim — it falls
+		-- through to the incoming emit below, keeping its spell identity
+		-- only while the module entry stays enabled.
+		local sdEntry = ctSpellId and selfDamageEntryForSpellId(ctSpellId) or nil
+		if sdEntry then
+			outgoingSpellId = nil
+			matchedCast = nil
+		end
+
 		local pipeId = self._rawPipeCount + 1
 		self._rawPipeCount = pipeId
 		self._rawPipe[pipeId] = rawAmount
@@ -4984,7 +5394,7 @@ function Collector:handleCombatTextUpdate(arg1)
 				amount = numAmount,
 				amountText = amountText,
 				isSecret = secret,
-				spellId = ctSpellId,
+				spellId = (sdEntry and ZSBT.ClassDB.EntryEnabled(sdEntry) == false) and nil or ctSpellId,
 				targetName = safeUnitName("player"),
 				isCrit = isCrit,
 				isPeriodic = isPeriodic,
@@ -5351,6 +5761,8 @@ local H = {
 	isWhirlwindSpellId = isWhirlwindSpellId, wwAggEnabled = wwAggEnabled,
 	dotEntryForSpellId = dotEntryForSpellId,
 	dotEntrySchoolEq = dotEntrySchoolEq,
+	dotEntrySchool = dotEntrySchool,
+	selfDamageEntryForSpellId = selfDamageEntryForSpellId,
 	cachedHasTargetDebuffSpellId = cachedHasTargetDebuffSpellId,
 	BIG_HIT_THRESHOLD = BIG_HIT_THRESHOLD,
 	PERIODIC_OUTGOING_WINDOW_SEC = PERIODIC_OUTGOING_WINDOW_SEC,
@@ -5360,6 +5772,7 @@ local H = {
 }
 Collector._pickDotForWound = pickDotForWound
 Collector._pickProcRider = pickProcRider
+Collector._pickReflective = pickReflective
 Collector._isLiveChannelPick = isLiveChannelPick
 Collector._consumeBestPendingCast = consumeBestPendingCast
 Collector._consumePetCast = consumePetCast
@@ -5602,6 +6015,14 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 									offSid = self:_resolveOffTargetChannel(H.now(), school)
 									offSidIsChannel = offSid ~= nil
 								end
+							end
+							-- Reflective buffs (mod.reflective): a buffed
+							-- player's Thorns/aura/shield wounds every
+							-- attacker, targeted or not — the player-aura
+							-- check is the proof, so it claims here on
+							-- the same tier as dot/channel records.
+							if offSid == nil then
+								offSid = self:_pickReflective(H.now(), school)
 							end
 							-- Cleave fan-out: one cast wounds every mob in
 							-- range, but only the target's wound can cast-
@@ -6160,7 +6581,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					-- School safety: a DoT entry may declare its school; never attribute
 					-- hits of a different school to it (spellId variants included).
 					local dotEntry = dotSpellId and H.dotEntryForSpellId(dotSpellId) or nil
-					if dotEntry and dotEntry.school and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(dotEntry.school, school) == false then
+					if dotEntry and H.dotEntrySchool(dotEntry) and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(H.dotEntrySchool(dotEntry), school) == false then
 						dotSpellId = nil
 					end
 					if dl >= 4 and ZSBT.IsSafeNumber(amount) and amount > 0 and (not isPhysicalEarly) and (ZSBT.IsSafeNumber(school) and school == 4) then
@@ -6178,8 +6599,8 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					if dotSpellId and not chanPick and (not H.cachedHasTargetDebuffSpellId(dotSpellId)) then
 						local allowDot = false
 						local de2 = H.dotEntryForSpellId(dotSpellId)
-						if de2 and de2.school and ZSBT.IsSafeNumber(school)
-							and H.dotEntrySchoolEq(de2.school, school) == true then
+						if de2 and H.dotEntrySchool(de2) and ZSBT.IsSafeNumber(school)
+							and H.dotEntrySchoolEq(H.dotEntrySchool(de2), school) == true then
 							allowDot = true
 						end
 						if not allowDot then
@@ -7356,8 +7777,8 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					if debuffOk ~= true then
 						local allowDot = false
 						local de3 = H.dotEntryForSpellId(dotSpellId)
-						if de3 and de3.school and ZSBT.IsSafeNumber(school)
-							and H.dotEntrySchoolEq(de3.school, school) == true then
+						if de3 and H.dotEntrySchool(de3) and ZSBT.IsSafeNumber(school)
+							and H.dotEntrySchoolEq(H.dotEntrySchool(de3), school) == true then
 							allowDot = true
 						end
 						if not allowDot then
@@ -7563,14 +7984,14 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						end
 					end
 					local dotEntry = dotSpellId and H.dotEntryForSpellId(dotSpellId) or nil
-					if dotEntry and dotEntry.school and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(dotEntry.school, school) == false then
+					if dotEntry and H.dotEntrySchool(dotEntry) and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(H.dotEntrySchool(dotEntry), school) == false then
 						dotSpellId = nil
 					end
 					if dotSpellId and not chanPick then
 						local debuffOk = H.cachedHasTargetDebuffSpellId(dotSpellId)
 						if debuffOk ~= true then
 							local allowDot = false
-							if dotEntry and dotEntry.school and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(dotEntry.school, school) == true then
+							if dotEntry and H.dotEntrySchool(dotEntry) and ZSBT.IsSafeNumber(school) and H.dotEntrySchoolEq(H.dotEntrySchool(dotEntry), school) == true then
 								allowDot = true
 							end
 							if not allowDot then
@@ -7883,7 +8304,13 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			-- no cast record. All sid claims failed — a school-matching
 			-- wound riding a fresh melee anchor names itself. Emitted
 			-- directly: it is a separate proc hit, not a duplicate report.
+			-- Reflective buffs (mod.reflective) claim the same tier: a
+			-- school-matching wound while the declared buff verifiably
+			-- sits on the player is that buff's damage to its attacker.
 			local riderSid = self:_pickProcRider(t, school)
+			if riderSid == nil then
+				riderSid = self:_pickReflective(t, school)
+			end
 			if riderSid then
 				local pipeIdR = self._rawPipeCount + 1
 				self._rawPipeCount = pipeIdR
@@ -8177,6 +8604,39 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			local dmgPipeId = self._rawPipeCount + 1
 			self._rawPipeCount = dmgPipeId
 			self._rawPipe[dmgPipeId] = amount
+			-- Self-inflicted damage: carry the drain's identity through so
+			-- the incoming entry displays the spell's name/icon — while
+			-- the module entry stays enabled on the Class page. A rolling
+			-- live-stamp covers channeled drains (Health Funnel): each
+			-- named tick extends it past the tick gap, so late ticks keep
+			-- naming after the 1.5s cast window closes.
+			local sdSid, sdName = nil, nil
+			if type(self._selfDamageSid) == "number"
+				and type(self._selfDamageUntil) == "number"
+				and t <= self._selfDamageUntil then
+				sdSid = self._selfDamageSid
+				sdName = self._selfDamageName
+			else
+				self._selfDamageSid = nil
+			end
+			if not sdSid and type(self._lastSelfDamageSid) == "number"
+				and (t - (self._lastSelfDamageAt or 0)) <= 1.5 then
+				local e = H.selfDamageEntryForSpellId(self._lastSelfDamageSid)
+				if e and ZSBT.ClassDB.EntryEnabled(e) ~= false then
+					sdSid = self._lastSelfDamageSid
+					sdName = self._lastSelfDamageName
+				end
+			end
+			local zl5 = ZSBT.ZBattleText
+			if zl5 and zl5.FileLog and ZSBT._ucDropTrace == true then
+				zl5:FileLog("SDMG_UC wound sdSid=%s age=%.2f sid=%s name=%s",
+					tostring(self._lastSelfDamageSid), t - (self._lastSelfDamageAt or 0), tostring(sdSid), tostring(sdName))
+			end
+			if sdSid then
+				self._selfDamageSid = sdSid
+				self._selfDamageName = sdName
+				self._selfDamageUntil = t + 2.0
+			end
 			H.emit("INCOMING_DAMAGE", {
 				timestamp = H.now(),
 				unit = unit,
@@ -8186,6 +8646,8 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				isCrit = isCrit,
 				isSecret = secret,
 				school = ZSBT.IsSafeNumber(school) and school or nil,
+				spellId = sdSid,
+				spellName = sdName,
 			})
 		end
 	end
@@ -8519,6 +8981,47 @@ function Collector:handleUnitAura(unit, _updateInfo)
 			us[seenKey] = nil
 		end
 	end
+	-- Unresolved-aura ledger: enumerate PLAYER-applied harmful auras on the
+	-- target and record any sid the vocabulary can't resolve at all (proc
+	-- debuffs, gear effects — things that never reach the spellbook). The
+	-- Class page surfaces them as "Unknown" knowledge rows so the user can
+	-- promote one instead of waiting on a module update. Ownership-certain
+	-- by construction (the PLAYER filter), ~1s throttle on target only.
+	if unit == "target" and AuraUtil and AuraUtil.ForEachAura then
+		local ledAt = self._unresolvedPollAt or 0
+		if (t - ledAt) >= 1.0 then
+			self._unresolvedPollAt = t
+			local led = self._unresolvedSids
+			if not led then led = {} ; self._unresolvedSids = led end
+			pcall(AuraUtil.ForEachAura, "target", "HARMFUL|PLAYER", 32, function(auraData)
+				local sid = type(auraData) == "table"
+					and (auraData.spellId or auraData.spellID) or nil
+				if type(sid) ~= "number" then return true end
+				if ZSBT.IsSafeNumber and not ZSBT.IsSafeNumber(sid) then return true end
+				local cdb = ZSBT.ClassDB
+				if cdb and (
+					(cdb.DotEntry and cdb.DotEntry(sid))
+					or (cdb.ChannelMatch and cdb.ChannelMatch(sid))
+					or (cdb.HotEntry and cdb.HotEntry(sid))
+					or (cdb.KnowsSpell and cdb.KnowsSpell(sid))
+					or (cdb.ExcludedSpellId and cdb.ExcludedSpellId(sid))
+				) then return true end
+				local rec = led[sid]
+				if not rec then
+					local n = 0
+					for _ in pairs(led) do n = n + 1 end
+					if n >= 32 then return false end
+					rec = { hits = 0 }
+					led[sid] = rec
+				end
+				rec.hits = rec.hits + 1
+				rec.at = t
+				local nm = type(auraData) == "table" and auraData.name or nil
+				if type(nm) == "string" and nm ~= "" then rec.name = nm end
+				return true
+			end, true)
+		end
+	end
 	-- Per-unit first-poll probe: present>0 on a unit carrying a known debuff
 	-- proves the compare returns data; nameplate rows prove UNIT_AURA fires
 	-- on nameplate tokens at all.
@@ -8540,6 +9043,42 @@ function Collector:handleUnitAura(unit, _updateInfo)
 		local k = 0
 		for _ in pairs(seen) do k = k + 1 if k > 64 then wipe(seen) break end end
 	end
+end
+
+-- Unresolved-sid ledger accessors for the knowledge list. Rows are
+-- re-checked against the resolvers at read time so a sid taught (or
+-- shipped in a module update) since it was recorded drops off the list.
+function Collector:UnresolvedSids()
+	local led = self._unresolvedSids
+	if type(led) ~= "table" then return nil end
+	local char = ZSBT.db and ZSBT.db.char
+	local ign = char and char.ignoredUnknownSids
+	local cdb = ZSBT.ClassDB
+	local out = {}
+	for sid, rec in pairs(led) do
+		if type(sid) == "number" and not (ign and ign[sid]) and not (cdb and (
+			(cdb.DotEntry and cdb.DotEntry(sid))
+			or (cdb.ChannelMatch and cdb.ChannelMatch(sid))
+			or (cdb.HotEntry and cdb.HotEntry(sid))
+			or (cdb.KnowsSpell and cdb.KnowsSpell(sid))
+		)) then
+			out[#out + 1] = { sid = sid, name = rec.name,
+				hits = rec.hits, at = rec.at }
+		end
+	end
+	if #out == 0 then return nil end
+	table.sort(out, function(a, b) return tostring(a.name) < tostring(b.name) end)
+	return out
+end
+
+-- Dismiss an unknown row: per-char ignore so it never resurfaces.
+function Collector:IgnoreUnresolvedSid(spellId)
+	if type(spellId) ~= "number" then return end
+	local char = ZSBT.db and ZSBT.db.char
+	if type(char) ~= "table" then return end
+	char.ignoredUnknownSids = char.ignoredUnknownSids or {}
+	char.ignoredUnknownSids[spellId] = true
+	if self._unresolvedSids then self._unresolvedSids[spellId] = nil end
 end
 
 -- Register events and initialize runtime frames used by the collector.
@@ -8880,6 +9419,14 @@ function Collector:Disable()
 	self._auraPollSids = nil
 	self._auraPollBuiltAt = nil
 	self._auraSeenCount = nil
+	self._unresolvedSids = nil
+	self._unresolvedPollAt = nil
+	self._selfDamageSid = nil
+	self._selfDamageName = nil
+	self._selfDamageUntil = nil
+	self._lastSelfDamageSid = nil
+	self._lastSelfDamageName = nil
+	self._lastSelfDamageAt = nil
 	local zb = ZSBT.ZBattleText
 	if zb and zb._healLineHook then
 		zb._healLineHook = nil

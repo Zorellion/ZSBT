@@ -4,9 +4,8 @@
 --
 -- Closes the school gates (book-derived ∪ wand ∪ physical whitelist,
 -- pet element schools, wand ranged family) and declares the mage's AoE
--- kit from Forever client-data diffs (1.60.1 vs Classic Era). No dots/
--- exclude yet: unverified era mechanics stay generic rather than
--- misnamed (verify from a Camelot log before declaring).
+-- kit from Forever client-data diffs (1.60.1 vs Classic Era) and the
+-- wow-forever spell records (build 1.60.1.70532).
 
 local ADDON_NAME, ZSBT = ...
 if not ZSBT or not ZSBT.ClassDB then return end
@@ -22,6 +21,21 @@ mod.bookScopedKnowledge = true
 mod.ranged = { "Shoot" }
 mod.rangedIds = { 5019 }
 
+-- DoTs verified against the wow-forever spell records (max rank):
+-- Fireball's rider dot and Pyroblast's are era-canonical (diffs retuned
+-- points only); Ignite is the talent-procced burn; Frostfire Bolt keeps
+-- its SoD-era rider. Flamestrike's ground zone is declared too — the
+-- Forever diff moved its periodic effect to an apply-aura tick, so
+-- standing-zone wounds still cadence-claim "Flamestrike" while the
+-- direct hit claims via castBudgetNames.
+mod.dots = {
+	{ names = { "Fireball" },       school = 4,  interval = 2, duration = 8 },
+	{ names = { "Pyroblast" },      school = 4,  interval = 3, duration = 12 },
+	{ names = { "Ignite" },         school = 4,  interval = 2, duration = 4 },
+	{ names = { "Frostfire Bolt" }, school = 20, interval = 3, duration = 9 },
+	{ names = { "Flamestrike" },    school = 4,  interval = 2, duration = 8 },
+}
+
 mod.channels = {
 	-- Era Blizzard: 8s channel, ~1s frost ticks (school 0x10).
 	-- aoe=true: every tick wounds every mob in the area — off-target
@@ -29,6 +43,25 @@ mod.channels = {
 	-- Forever may retune duration/cadence — a wrong interval fails to
 	-- phase-lock and the tick stays generic, honest not misnamed.
 	{ names = { "Blizzard" }, duration = 8.0, tickMin = 0.5, school = 16, interval = 1, aoe = true },
+	-- Era Arcane Missiles: 5s channel, ~1s arcane ticks (school 0x40),
+	-- single-target — no aoe flag, off-target wounds can't claim it.
+	{ names = { "Arcane Missiles" }, duration = 5.0, tickMin = 0.5, school = 64, interval = 1 },
+}
+
+-- Denied outright: casts that never deal enemy damage — polymorphs,
+-- wards/barriers, portals, conjures, utility. Evocation is a mana
+-- channel whose pending record could otherwise lend its name to a
+-- coincident wound (same defect class as warlock's misnames).
+mod.exclude = {
+	"Polymorph", "Blink", "Slow Fall", "Counterspell", "Spellsteal",
+	"Remove Lesser Curse", "Detect Magic", "Dampen Magic", "Amplify Magic",
+	"Arcane Intellect", "Arcane Brilliance", "Mana Shield", "Ice Barrier",
+	"Fire Ward", "Frost Ward", "Invisibility", "Evocation",
+	"Conjure Water", "Conjure Food", "Conjure Mana Ruby", "Conjure Mana Citrine",
+	"Teleport: Stormwind", "Teleport: Ironforge", "Teleport: Darnassus",
+	"Teleport: Orgrimmar", "Teleport: Undercity", "Teleport: Thunder Bluff",
+	"Portal: Stormwind", "Portal: Ironforge", "Portal: Darnassus",
+	"Portal: Orgrimmar", "Portal: Undercity", "Portal: Thunder Bluff",
 }
 
 -- Instant-cast multi-target spells: the cast seeds a budget so each
@@ -66,6 +99,15 @@ end
 
 mod.toggles = {
 	namePetMelee = true,
+}
+
+-- Own castable buffs — auraRules-seeded; Class-page show/hide tiles.
+mod.buffs = {
+	"Frost Armor", "Ice Armor", "Mage Armor",
+	"Arcane Intellect", "Arcane Brilliance",
+	"Mana Shield", "Ice Barrier", "Fire Ward", "Frost Ward",
+	"Amplify Magic", "Dampen Magic", "Ice Block",
+	"Presence of Mind", "Combustion",
 }
 
 ZSBT.ClassDB.Register("MAGE", mod)

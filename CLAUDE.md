@@ -1206,3 +1206,145 @@ PARTY_KILL (server-credited). Phase 1 can ship named-kills only.
 - Forever open world — regression only.
 - Forever BG / world PvP — honor-line named announce expected.
 
+
+# Era class-module coverage + user-knobs tracker
+
+Status: **coverage pass complete for all nine era classes** (verified
+against the wow-forever client-data records, build 1.60.1.70532 — every
+value below is a Forever-record value unless marked era-canonical by an
+unchanged diff).
+
+## Declared per class (post-coverage-pass)
+
+| Class | DoTs | Channels | Notes |
+|---|---|---|---|
+| Warlock | Corruption, Bane/Curse of Agony, Bane/Curse of Doom, Siphon Life, Immolate | Drain Life/Soul/Mana, Rain of Fire, Hellfire | hots n/a; exclude list live |
+| Priest | (existing) | (existing) | hots: Renew 15s/3s |
+| Hunter | (existing) | (existing) | castBudget Multi-Shot |
+| Warrior | (existing) | (existing) | exclude list live |
+| Druid | Moonfire 12/3 arc, Insect Swarm 12/2 nat, Lacerate 15/3, Rake 9/3, Rip 12/2 (Forever flattened to 12s all CP) | Hurricane 10/1 nat (aoe) | Primal Bite direct-only; castBudget Swipe |
+| Rogue | Rupture 16/2 (max-CP bound; CP-varying 8-16), Garrote 18/3, Deadly Poison 12/3 nat (debuff, not the craft) | — | Blade Flurry wants deferred buffCleave machinery; exclude list live |
+| Mage | Fireball 8/2, Pyroblast 12/3, Ignite 4/2 (talent proc), Frostfire Bolt 9/3 (school 20), Flamestrike 8/2 ground zone | Blizzard 8/1 fr (aoe), Arcane Missiles 5/1 arc | Flamestrike keeps castBudget for the direct hit |
+| Paladin | — | Consecration 8/1 holy (aoe, ground zone — Forever reworked to entry-hit + 1s aura tick, dur unchanged) | exclude list live |
+| Shaman | Flame Shock 12/2 (diff retuned points only) | — | hots: Riptide 15/3 (new Forever spell); totem damage stays pet/guardian-routed |
+
+## User-knobs framework (Registry `EntryField`/`NameField` + `prof.classModule.spellOverrides`)
+
+Panel rows live in `UI/ConfigShell.lua` `configurePanel` — kinds dot
+(noLearn/tolerance/firstTickDelay/duration/priority), channel
+(tolerance/priority), cast (budget). **Cadence knobs are gated to
+`ClassDB.IsForever()`** — the era attribution machinery is the only
+reader today; retail support is planned later (a note line tells
+non-Forever users why the controls are hidden).
+
+## Knob expansion order (agreed)
+
+1. ~~Coverage pass for the five stub classes~~ — DONE (table above)
+2. ~~`interval`/`school` knobs + HoT panel rows~~ — DONE: engine reads route through EntryField (dotTickInterval override-first, dotEntrySchool helper at all entry-school gates, channel/hot seed copies), panel gains Tick interval + School boxes (dot/channel/hot) and HoT rows in the knowledge list
+3. ~~Audit-recommended overrides~~ — DONE: info line flags "off cadence" when
+   the learned period disagrees with the effective interval; Use learned
+   pins the observed period as the interval override; Forget wipes the
+   spell's learnedDotPeriods/learnedTickAmounts/learnedSpellSchools +
+   collector session state for its sids. (Rejection counters are per-call
+   audit telemetry, not persisted per-spell — learned periods are the
+   recommendation source.)
+4. ~~`applies`/`groundAoe`/`buffCleave`/`trapPending`~~ — audit: all covered.
+   `mod.dotApplicators` is built (Registry + collector seed); era has no
+   verified applicator casts to declare. groundAoe superseded by the
+   Consecration pseudo-channel + Flamestrike dot declarations. buffCleave
+   unnecessary — cleaved strikes claim as melee already (warrior's
+   Sweeping Strikes precedent). trapPending covered by the Immolation
+   Trap dot + trap excludes. If a Camelot log ever shows an era
+   applicator cast (dot-spreading finisher/totem), declare it in
+   mod.dotApplicators — the machinery is waiting.
+5. ~~Retail gating of era-only controls~~ — DONE (configurePanel `isForever` gate)
+
+## Unified knowledge vocabulary (replaces teach-a-spell UI)
+
+The knowledge list is now the engine's whole vocabulary — one surface
+for every entry it can resolve:
+
+- **Module rows** — `mod.*` tables (authored declarations)
+- **Taught rows** — `char.classTaught` user declarations; get the full
+  knob set + an "Unteach" button (replaces the old taught mini-list)
+- **Derived rows** — `Spellbook:PeriodicList()` emits every book spell
+  that parses periodic/channeled but has no module/taught entry.
+  `KnowledgeEntry` resolves them WITHOUT the `EntryEnabled` gate so a
+  disabled derived entry's panel stays reachable to re-enable — this is
+  how a book misparse (false dot) gets killed in-place instead of a
+  module `exclude` edit.
+- **Unknown rows** — `Collector._unresolvedSids` ledger: target-aura
+  enumeration (`HARMFUL|PLAYER`, ~1s throttle) records player-applied
+  auras that resolve to nothing — proc debuffs/gear effects with no
+  book presence. Panel shows "Track as DoT/Channel/Cast" (writes a
+  taught entry + re-selects under the new kind) and "Dismiss"
+  (per-char `ignoredUnknownSids`, never resurfaces). Ledger capped 32,
+  re-checks resolvability on read so taught/declared sids drop off.
+
+Removed: drag-drop teach zone, drag-pickup hooks, role radios, taught
+mini-list, flyout click-to-teach (flyout is a pure browser now).
+`ClassDB.TeachSpell`/`Unteach`/`TaughtList` remain as the data layer —
+the panel's actions are the only writers.
+
+## Self-inflicted damage (mod.selfDamage)
+
+Drains that wound the CASTER (Life Tap, Health Funnel) — declared
+name-keyed, resolved by `ClassDB.SelfDamageEntry` (sid or name in,
+`{ names, _canon, _self }` out). They stay in `mod.exclude` too:
+exclusion suppresses OUTGOING naming while selfDamage adds the INCOMING
+route. Routing intercepts, each honoring `EntryEnabled` (disabled =
+unnamed incoming, consistent with dots):
+
+- `handleCombatTextUpdate` — `sdEntry` veto after `pickDotForWound`:
+  kills `outgoingSpellId`/`matchedCast` so the hit falls into the
+  `COMBAT_TEXT_DAMAGE` incoming emit (spellId nil'd when disabled)
+- `handleUnitCombat` player-WOUND — rolling live-stamp
+  (`_selfDamageSid/Name/Until`, +2s per named tick) so channeled drains
+  name past the 1.5s cast window; attaches `spellId`/`spellName` to
+  `INCOMING_DAMAGE`
+- `handleChatSelfDamage` — "Your Life Tap hits you" / "You suffer N
+  from your Health Funnel" intercepts BEFORE the pending-cast emit and
+  the `ExcludedSpellId` early-out; `isSelfChatTarget` matches
+  "you"/"yourself"/player name
+
+`Pulse_Engine` forwards `spellId`/`spellName` on `INCOMING_DAMAGE` and
+`COMBAT_TEXT_DAMAGE`. `Incoming_Probe` icon resolution falls back to
+`Spellbook:IdForName(spellName)` when `CleanSpellIcon(sid)` fails on
+rank-specific era sids. Knowledge list: `Self` kind → "Self-inflicted"
+section, clickable, Enabled-only.
+
+## Tile-grid Class page layout (premium UI pass)
+
+The Class page's knowledge area is a full-width icon-tile grid, not a
+text list:
+
+- **Tiles** (`knowledgeTiles` pool, 78x66 + 4px gap): icon 32px on top,
+  school-colored name (word-wrapped, max 2 lines), `extra` tag pinned
+  to the tile bottom ("taught" / "derived" / "N sightings"). Backdrop
+  border switches to `COL.accent` when selected; hover shows a
+  GameTooltip with name / kind / sids / extra.
+- **Sections** in `KNOW_ORDER`: DoT, Channel, HoT, Cast, NextSwing,
+  Ranged, Summon, Guardian, Fact, Unknown, Exclude — each preceded by a
+  pooled section header (`knowledgeHeaders`).
+- **Excluded is the exception**: renders as a flat 3-column text list
+  (`knowledgeExRows` pool) at the bottom — not clickable, no tiles.
+- **Detail drawer**: `detailPanel` is a full-width `DETAIL_H`(150)
+  sibling of the scroll docked `BOTTOMLEFT (8,8)` → `BOTTOMRIGHT
+  (-10,8)`, frame level 50 — NOT a child
+  of the scroll, so tile content never reflows under it. Opening a tile
+  re-anchors the scroll's BOTTOMRIGHT up by `DETAIL_H+16`. Right side
+  holds the identity block (44px `dW.bigIcon`, school-colored
+  `dW.bigName`, `dW.bigMeta` = kind + sid); left side keeps the knob
+  rows and action buttons.
+- **Click-toggle**: tile OnClick nils `selectedKey` AND hides the panel
+  synchronously before `refreshKnowledge()` — the refresh path alone
+  cannot hide a re-clicked selection.
+- **Spellbook button** sits at the page's top-right corner (title
+  level). The browser it toggles is a full-page overlay
+  (`pf 8,-46 → BOTTOMRIGHT -8,8`, frame level 60, opaque `COL.bg`) that
+  swaps in over the tile grid — never a side pane; the window stays a
+  single surface. Its icon grid computes column count from the live
+  scroll width (`GRID_CELL` 48).
+- Dead `rightCol` frame removed; icons resolve declared sid → book
+  `IdForName` → file-id 134400 fallback (same chain `configurePanel`
+  uses for `dW.bigIcon`).

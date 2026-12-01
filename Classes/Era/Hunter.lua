@@ -79,7 +79,7 @@ mod.exclude = {
 	"Track Dragonkin", "Track Giants", "Track Elementals", "Track Demons",
 	"Aspect of the Monkey", "Aspect of the Hawk", "Aspect of the Cheetah",
 	"Aspect of the Pack", "Aspect of the Wild", "Aspect of the Beast",
-	"Hunter's Mark", "Mend Pet", "Call Pet", "Dismiss Pet", "Feed Pet",
+	"Hunter's Mark", "Call Pet", "Dismiss Pet", "Feed Pet",
 	"Revive Pet", "Tame Beast", "Beast Training", "Eyes of the Beast",
 	"Beast Lore", "Scare Beast", "Eagle Eye", "Flare", "Feign Death",
 	"Freezing Trap", "Frost Trap", "Snake Trap", "Scorpid Sting",
@@ -107,6 +107,13 @@ mod.schoolsAny = true
 -- Pet melee is real damage — existing engine routes name it.
 mod.toggles = {
 	namePetMelee = true,
+}
+
+-- Own castable buffs — auraRules-seeded; Class-page show/hide tiles.
+mod.buffs = {
+	"Aspect of the Hawk", "Aspect of the Monkey", "Aspect of the Cheetah",
+	"Aspect of the Pack", "Aspect of the Wild", "Aspect of the Beast",
+	"Rapid Fire", "Feign Death", "Eyes of the Beast",
 }
 
 ZSBT.ClassDB.Register("HUNTER", mod)

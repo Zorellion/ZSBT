@@ -103,9 +103,9 @@ mod.castBudgetNames = {
 mod.exclude = {
 	"Power Word: Fortitude",
 	"Power Word: Shield",
-	"Lesser Heal", "Heal", "Flash Heal", "Greater Heal",
-	"Prayer of Healing",
-	"Desperate Prayer",
+	-- Heals are deliberately UNexcluded: exclusion kills the cast anchor
+	-- the outgoing-heal path names with (dsid), and the no-damage
+	-- verdict already keeps them off damage claims.
 	"Resurrection",
 	"Inner Fire",
 	"Fade",
@@ -125,6 +125,25 @@ mod.exclude = {
 	"Elune's Grace",
 	"Feedback",
 	"Rapid Regeneration",
+}
+
+-- Reactive racial procs: wounds the priest's own buffs deal to
+-- attackers — same claim path as Thorns/Lightning Shield. The aura
+-- must be verifiably on the player when the wound lands. The casts
+-- stay excluded (they deal no damage themselves); exclusion denies
+-- cast anchoring only, the reflective claim still emits.
+mod.reflective = {
+	{ names = { "Shadowguard" },      school = 32 },
+	{ names = { "Touch of Weakness" }, school = 32 },
+}
+
+-- Own castable buffs — auraRules-seeded; Class-page show/hide tiles.
+mod.buffs = {
+	"Power Word: Fortitude", "Prayer of Fortitude", "Inner Fire",
+	"Shadowguard", "Touch of Weakness", "Fear Ward",
+	"Shadowform", "Vampiric Embrace", "Inner Focus", "Power Infusion",
+	"Elune's Grace", "Divine Spirit", "Prayer of Spirit",
+	"Power Word: Shield", "Renew",
 }
 
 ZSBT.ClassDB.Register("PRIEST", mod)

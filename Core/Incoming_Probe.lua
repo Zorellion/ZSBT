@@ -765,6 +765,20 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
             local tex = ZSBT.CleanSpellIcon(sid)
             if tex then meta.spellIcon = tex end
         end
+        -- Name fallback: rank-specific ids (era clients) can fail every
+        -- texture API even when the spell is real — resolve the book's
+        -- canonical sid by name before giving up to the generic icon.
+        if allowResolved and not meta.spellIcon and evt.spellName then
+            local sb = ZSBT.Spellbook
+            local bsid = sb and sb.IdForName and sb:IdForName(evt.spellName)
+            local tex = bsid and ZSBT.CleanSpellIcon and ZSBT.CleanSpellIcon(bsid)
+            local zl = ZSBT.ZBattleText
+            if zl and zl.FileLog then
+                zl:FileLog("SDMG_ICON name=%s sid=%s bsid=%s tex=%s",
+                    tostring(evt.spellName), tostring(sid), tostring(bsid), tostring(tex))
+            end
+            if tex then meta.spellIcon = tex end
+        end
         if allowFallback and not meta.spellIcon then
             if kind == "damage" then
                 meta.spellIcon = 132223

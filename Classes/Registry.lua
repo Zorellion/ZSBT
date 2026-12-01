@@ -240,6 +240,29 @@ function ClassDB.ExcludedSpellId(spellId)
 	return mod._exclNames[sn] == true
 end
 
+-- Self-inflicted damage (Life Tap-style drains on the caster): declared
+-- via the mod.selfDamage name list. Deliberately OUT of the exclude
+-- machinery — the collector routes these wounds to the incoming
+-- pipeline, named while the entry stays enabled on the Class page.
+-- Accepts a spellId or a bare name; both resolve name-primary.
+function ClassDB.SelfDamageEntry(key)
+	local mod = ClassDB.ActiveModule()
+	if not mod or type(mod.selfDamage) ~= "table" then return nil end
+	local sn = type(key) == "number"
+		and (ZSBT.CleanSpellName and ZSBT.CleanSpellName(key) or nil)
+		or (type(key) == "string" and key or nil)
+	if type(sn) ~= "string" or sn == "" then return nil end
+	if sn:find("(", 1, true) then
+		sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+	end
+	for _, n in ipairs(mod.selfDamage) do
+		if n == sn then
+			return { names = { n }, _canon = n, _self = true }
+		end
+	end
+	return nil
+end
+
 ---------------------------------------------------------------------------
 -- Player-taught spells (drag-and-drop on the Class page). Stored per
 -- character: db.char.classTaught[spellId] = { name, role, budget? }.
@@ -302,6 +325,77 @@ function ClassDB.NameEnabled(name)
 	return ClassDB.NameField(name, "enabled", true) ~= false
 end
 
+-- Buff rows (mod.buffs): own castable buffs bound to the spamControl
+-- auraRules store. Core's watched-presence scanner emits gain/fade
+-- lines for configured rules and ShouldEmitBuffNotif gates them —
+-- "enabled" on a Buff tile means show the notifications; disabled
+-- keeps the rule watched but suppresses both directions (an
+-- enabled=false rule resolves as UNCONFIGURED, so suppress flags are
+-- the hide mechanism, not the enabled flag).
+local function auraRulesStore()
+	local sc = ZSBT.db and ZSBT.db.char and ZSBT.db.char.spamControl
+	if type(sc) ~= "table" then return nil end
+	sc.auraRules = sc.auraRules or {}
+	return sc.auraRules
+end
+
+local function buffSid(name)
+	local sb = ZSBT.Spellbook
+	local sid = sb and sb.IdForName and sb:IdForName(name) or nil
+	return (type(sid) == "number") and sid or nil
+end
+
+-- Create-if-absent seeding for declared buffs — never stomps saved
+-- suppress flags. The numeric sid feeds the presence-edge watcher;
+-- the "name:" key feeds the secret-name compare path.
+function ClassDB.SeedBuffRules()
+	local mod = ClassDB.ActiveModule()
+	local rules = auraRulesStore()
+	if type(mod) ~= "table" or type(mod.buffs) ~= "table" or not rules then return end
+	for _, n in ipairs(mod.buffs) do
+		-- Book-known only: a buff the player hasn't learned isn't theirs
+		-- to manage — no rule, no tile. Re-seeding picks up mid-session
+		-- learns since IdForName triggers the book's rescan.
+		local sid = type(n) == "string" and buffSid(n) or nil
+		if sid then
+			if rules[sid] == nil then rules[sid] = { enabled = true } end
+			local nk = "name:" .. n
+			if rules[nk] == nil then rules[nk] = { enabled = true } end
+		end
+	end
+end
+
+local function buffRuleFor(name)
+	local rules = auraRulesStore()
+	if not rules or type(name) ~= "string" then return nil end
+	local sid = buffSid(name)
+	if sid and type(rules[sid]) == "table" then return rules[sid] end
+	local nk = "name:" .. name
+	if type(rules[nk]) == "table" then return rules[nk] end
+	return nil
+end
+
+function ClassDB.BuffRuleVisible(name)
+	local rule = buffRuleFor(name)
+	if type(rule) ~= "table" or rule.enabled == false then return true end
+	return not (rule.suppressGain == true and rule.suppressFade == true)
+end
+
+function ClassDB.SetBuffVisible(name, show)
+	local rules = auraRulesStore()
+	if not rules or type(name) ~= "string" then return end
+	local keys = { "name:" .. name }
+	local sid = buffSid(name)
+	if sid then keys[#keys + 1] = sid end
+	for _, k in ipairs(keys) do
+		local r = rules[k]
+		if type(r) ~= "table" then r = { enabled = true }; rules[k] = r end
+		r.enabled = true
+		r.suppressGain = (not show) or nil
+		r.suppressFade = (not show) or nil
+	end
+end
+
 -- Resolve a KnowledgeList row back to its module entry + kind so the
 -- Class page binds tuning controls to real data, not display strings.
 function ClassDB.KnowledgeEntry(row)
@@ -315,19 +409,109 @@ function ClassDB.KnowledgeEntry(row)
 		end
 		return nil
 	end
+	local sid = type(row.ids) == "table" and row.ids[1] or nil
+	-- Taught/book-derived rows resolve to the same record shapes the
+	-- engine resolvers build — but WITHOUT the enabled gate: the panel
+	-- must stay reachable on a disabled entry so it can be re-enabled.
+	local sb = ZSBT.Spellbook
 	if row.kind == "DoT" then
 		local e = findIn(mod.dots)
 		if e then return e, "dot" end
+		local te = sid and taughtEntry(sid)
+		if te and te.role == "dot" then
+			te._dotEntry = te._dotEntry or {
+				names = { te.name }, _canon = te.name, ids = { sid },
+				school = te.school, _taught = true,
+			}
+			return te._dotEntry, "dot"
+		end
+		local rec = sid and sb and sb.Entry and sb:Entry(sid)
+		if rec and rec.role == "dot" then
+			rec._dotEntry = rec._dotEntry or {
+				names = { rec.name or tostring(sid) }, _canon = rec.name,
+				ids = { sid },
+				school = rec.masks and rec.masks[1] or nil,
+				interval = rec.interval, _derived = true,
+			}
+			return rec._dotEntry, "dot"
+		end
 	elseif row.kind == "Channel" then
 		local e = findIn(mod.channels)
 		if e then return e, "channel" end
+		local te = sid and taughtEntry(sid)
+		if te and te.role == "channel" then
+			te._chan = te._chan or {
+				names = { te.name },
+				duration = tonumber(te.duration) or 8,
+				tickMin = tonumber(te.tickMin) or 0.4,
+				_taught = true,
+			}
+			return te._chan, "channel"
+		end
+		local rec = sid and sb and sb.Entry and sb:Entry(sid)
+		if rec and rec.role == "channel" then
+			if not rec._chan then
+				local mset
+				if type(rec.masks) == "table" then
+					mset = {}
+					for _, m in ipairs(rec.masks) do mset[m] = true end
+				end
+				rec._chan = {
+					names = { rec.name or tostring(sid) },
+					duration = tonumber(rec.duration) or 8,
+					tickMin = tonumber(rec.tickMin) or 0.4,
+					school = mset, _derived = true,
+				}
+			end
+			return rec._chan, "channel"
+		end
+	elseif row.kind == "HoT" then
+		local e = findIn(mod.hots)
+		if e then return e, "hot" end
+	elseif row.kind == "Self" then
+		local e = ClassDB.SelfDamageEntry(row.name)
+		if e then return e, "self" end
+	elseif row.kind == "Ranged" then
+		for _, n in ipairs(mod.ranged or {}) do
+			if n == row.name then
+				return { names = { n }, _canon = n, _ranged = true }, "ranged"
+			end
+		end
+	elseif row.kind == "Proc" then
+		for _, r in ipairs(mod.procRiders or {}) do
+			local names = type(r.names) == "table" and r.names or { r.name }
+			for _, nm in ipairs(names) do
+				if nm == row.name then
+					return { names = { nm }, _canon = nm, _proc = true }, "proc"
+				end
+			end
+		end
+	elseif row.kind == "Reactive" then
+		for _, r in ipairs(mod.reflective or {}) do
+			local nm = (type(r.names) == "table" and r.names[1]) or r.name
+			if nm == row.name then
+				return { names = { nm }, _canon = nm, _reactive = true }, "reactive"
+			end
+		end
 	elseif row.kind == "Cast" then
-		local sid = type(row.ids) == "table" and row.ids[1] or nil
+		local te = sid and taughtEntry(sid)
+		if te and te.role == "cast" then
+			return { names = { te.name }, _canon = te.name,
+				budget = te.budget, _taught = true }, "cast"
+		end
 		local budget = (sid and mod.castBudget and mod.castBudget[sid])
 			or (mod.castBudgetNames and mod.castBudgetNames[row.name])
 		if budget ~= nil then
 			return { names = { row.name }, _canon = row.name, budget = budget }, "cast"
 		end
+		-- Book-derived damage cast: no declared budget — a light entry
+		-- so the panel still binds its enabled toggle to the name.
+		return { names = { row.name }, _canon = row.name, _derived = true }, "cast"
+	elseif row.kind == "Heal" then
+		return { names = { row.name }, _canon = row.name, _derived = true }, "heal"
+	elseif row.kind == "Buff" then
+		return { names = { row.name }, _canon = row.name, _buff = true,
+			enabled = ClassDB.BuffRuleVisible(row.name) }, "buff"
 	end
 	return nil, nil
 end
@@ -422,6 +606,16 @@ function ClassDB.KnowledgeList()
 			}
 		end
 	end
+	for _, e in ipairs(mod.hots or {}) do
+		if bookHasNames(e.names) then
+			out[#out + 1] = {
+				kind = "HoT",
+				name = (e.names and e.names[1]) or "?",
+				ids = e.ids,
+				extra = type(e.duration) == "number" and (e.duration .. "s") or nil,
+			}
+		end
+	end
 	for _, e in ipairs(mod.channels or {}) do
 		if bookHasNames(e.names) then
 			out[#out + 1] = {
@@ -496,11 +690,75 @@ function ClassDB.KnowledgeList()
 			end
 		end
 	end
+	if type(mod.nextSwingNames) == "table" then
+		for _, n in ipairs(mod.nextSwingNames) do
+			if bookHasNames({ n }) then
+				out[#out + 1] = { kind = "NextSwing", name = n }
+			end
+		end
+	end
+	-- Proc riders: on-attack proc damage with no cast record (seal procs,
+	-- weapon imbue procs). name/nameOf are module-side resolvers; a row
+	-- emits per declared name so each claim name toggles independently
+	-- (a nameOf rider's claim set lives in its `names` list).
+	if type(mod.procRiders) == "table" then
+		for _, r in ipairs(mod.procRiders) do
+			local names = type(r) == "table" and r.names
+			if type(names) ~= "table" and type(r) == "table" then
+				names = { r.name }
+			end
+			for _, nm in ipairs(names or {}) do
+				if type(nm) == "string" and bookHasNames({ nm }) then
+					out[#out + 1] = {
+						kind = "Proc", name = nm,
+						school = type(r.school) == "number" and r.school or nil,
+					}
+				end
+			end
+		end
+	end
+	-- Own castable buffs: rows bind the auraRules show/hide store — the
+	-- enabled toggle suppresses/restores gain+fade notification lines
+	-- for that buff (name-keyed rules match every rank, secret-safe).
+	-- Book-gated like every other row: a buff the player hasn't learned
+	-- gets no tile. Re-seed here so mid-session learns land.
+	if type(mod.buffs) == "table" then
+		ClassDB.SeedBuffRules()
+		for _, n in ipairs(mod.buffs) do
+			if type(n) == "string" and bookHasNames({ n }) then
+				out[#out + 1] = { kind = "Buff", name = n }
+			end
+		end
+	end
+	-- Reflective buffs: aura-verified damage to attackers (Thorns,
+	-- Retribution Aura, Lightning Shield).
+	if type(mod.reflective) == "table" then
+		for _, r in ipairs(mod.reflective) do
+			local nm = type(r) == "table"
+				and ((type(r.names) == "table" and r.names[1]) or r.name) or nil
+			if type(nm) == "string" and bookHasNames({ nm }) then
+				out[#out + 1] = {
+					kind = "Reactive", name = nm,
+					school = type(r.school) == "number" and r.school or nil,
+				}
+			end
+		end
+	end
 	-- Ranged kit: name-primary rows (era modules carry name lists).
 	if type(mod.ranged) == "table" then
 		for _, n in ipairs(mod.ranged) do
 			if bookHasNames({ n }) then
 				out[#out + 1] = { kind = "Ranged", name = n }
+			end
+		end
+	end
+	-- Self-inflicted damage (drains on the caster): routed to the
+	-- incoming pipeline by the collector; name-keyed like the
+	-- ranged/exclude lists.
+	if type(mod.selfDamage) == "table" then
+		for _, n in ipairs(mod.selfDamage) do
+			if bookHasNames({ n }) then
+				out[#out + 1] = { kind = "Self", name = n }
 			end
 		end
 	end
@@ -526,6 +784,113 @@ function ClassDB.KnowledgeList()
 					extra = table.concat(bits, " "),
 				}
 			end
+		end
+	end
+	-- The list is the engine's whole vocabulary, not just the module's
+	-- authored tables: taught entries the user declared, book-derived
+	-- entries the resolvers already track, and auras the engine saw but
+	-- cannot resolve at all. Dedup by kind:name — a derived record whose
+	-- spell a module or taught entry already covers stays hidden.
+	local seen = {}
+	for _, e in ipairs(out) do seen[tostring(e.kind) .. ":" .. tostring(e.name)] = true end
+	local char = ZSBT.db and ZSBT.db.char
+	local taught = char and char.classTaught
+	if type(taught) == "table" then
+		local kindOf = { dot = "DoT", channel = "Channel", cast = "Cast" }
+		for sid, e in pairs(taught) do
+			if type(sid) == "number" and type(e) == "table" then
+				-- No book-scope check: the point of a taught sid is that
+				-- it may live nowhere in the book (proc debuffs, gear).
+				local kind = kindOf[e.role] or "Cast"
+				local nm = type(e.name) == "string" and e.name ~= ""
+					and e.name or tostring(sid)
+				if not seen[kind .. ":" .. nm] then
+					out[#out + 1] = { kind = kind, name = nm, ids = { sid },
+						extra = "taught" }
+					seen[kind .. ":" .. nm] = true
+				end
+			end
+		end
+	end
+	local sb = ZSBT.Spellbook
+	if sb and sb.PeriodicList then
+		for sid, rec in pairs(sb:PeriodicList()) do
+			if type(sid) == "number" and not taughtEntry(sid)
+				and not (ClassDB.ExcludedSpellId
+					and ClassDB.ExcludedSpellId(sid))
+				and not (ClassDB.KnowsSpell and ClassDB.KnowsSpell(sid)) then
+				local kind = (rec.role == "channel") and "Channel" or "DoT"
+				local nm = type(rec.name) == "string" and rec.name ~= ""
+					and rec.name or tostring(sid)
+				if not seen[kind .. ":" .. nm] then
+					out[#out + 1] = {
+						kind = kind, name = nm, ids = { sid },
+						school = rec.masks and rec.masks[1] or nil,
+						extra = "derived",
+					}
+					seen[kind .. ":" .. nm] = true
+				end
+			end
+		end
+	end
+	-- Direct harm/heal casts: the rest of the active kit — same
+	-- derived-row contract (book-parsed, name-keyed, enabled-toggle
+	-- real). A spell covered by a module/taught/derived row under the
+	-- same name stays hidden; a HoT's direct-heal landing still earns
+	-- its own row because the claim paths are different.
+	if sb and sb.CastList then
+		for sid, rec in pairs(sb:CastList()) do
+			if type(sid) == "number" and not taughtEntry(sid)
+				and not (ClassDB.ExcludedSpellId
+					and ClassDB.ExcludedSpellId(sid))
+				and not (ClassDB.KnowsSpell and ClassDB.KnowsSpell(sid)) then
+				local nm = type(rec.name) == "string" and rec.name ~= ""
+					and rec.name or tostring(sid)
+				if rec.harms == true and not seen["Cast:" .. nm] then
+					out[#out + 1] = {
+						kind = "Cast", name = nm, ids = { sid },
+						school = rec.masks and rec.masks[1] or nil,
+						extra = "derived",
+					}
+					seen["Cast:" .. nm] = true
+				end
+				if rec.heals == true and not seen["Heal:" .. nm] then
+					out[#out + 1] = {
+						kind = "Heal", name = nm, ids = { sid },
+						school = rec.masks and rec.masks[1] or nil,
+						extra = "derived",
+					}
+					seen["Heal:" .. nm] = true
+				end
+			end
+		end
+	end
+	local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+	if ec and ec.UnresolvedSids then
+		for _, u in ipairs(ec:UnresolvedSids() or {}) do
+			out[#out + 1] = {
+				kind = "Unknown", name = u.name or tostring(u.sid),
+				ids = { u.sid },
+				extra = (type(u.hits) == "number" and u.hits > 1)
+					and (u.hits .. " sightings") or "seen",
+				_unknown = true,
+			}
+		end
+	end
+	-- "Not tracked" means tracked NOWHERE: an excluded cast whose name is
+	-- claimed by any other kind (Thorns → buff + reactive, Demon Armor →
+	-- buff, seal → proc) is tracked — its exclude entry only denies the
+	-- cast anchor, it is not an untracked spell. Strip those rows.
+	local tracked = {}
+	for _, e in ipairs(out) do
+		if e.kind ~= "Exclude" and e.kind ~= "Unknown" then
+			tracked[tostring(e.name)] = true
+		end
+	end
+	for i = #out, 1, -1 do
+		local e = out[i]
+		if e.kind == "Exclude" and tracked[tostring(e.name)] then
+			table.remove(out, i)
 		end
 	end
 	table.sort(out, function(a, b)
@@ -713,9 +1078,11 @@ function ClassDB.HotEntry(spellId)
 			sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
 		end
 		local e = mod._hotNames[sn]
-		if e then return e end
+		if e then return ClassDB.EntryEnabled(e) and e or nil end
 	end
-	return mod._hotIds[spellId]
+	local e = mod._hotIds[spellId]
+	if e then return ClassDB.EntryEnabled(e) and e or nil end
+	return nil
 end
 
 -- Known-school verdict for a cast claim: does a pre-combat source pin
@@ -734,10 +1101,10 @@ function ClassDB.DeclaredSchoolFits(spellId, school)
 		return nil
 	end
 	local e = ClassDB.DotEntry(spellId)
-	local decl = e and e.school or nil
+	local decl = e and ClassDB.EntryField(e, "school", e.school) or nil
 	if decl == nil then
 		local c = ClassDB.ChannelMatch(spellId)
-		decl = c and c.school or nil
+		decl = c and ClassDB.EntryField(c, "school", c.school) or nil
 	end
 	if decl == nil then
 		local f = ClassDB.SpellFactOverride(spellId)
@@ -808,10 +1175,26 @@ end
 -- cast emits an EMPTY damage report at press time — the empowered
 -- swing cannot land at press time by definition, so a wound carrying
 -- a nextSwing sid at the cast instant is a phantom, never the hit.
+-- mod.nextSwingNames is the name-keyed era form (Maul): rank sids vary,
+-- so the sid resolves to its clean name and matches the list instead.
 function ClassDB.NextSwing(spellId)
 	local mod = ClassDB.ActiveModule()
-	if not mod or type(mod.nextSwing) ~= "table" then return nil end
-	return mod.nextSwing[spellId] == true or nil
+	if not mod then return nil end
+	if type(mod.nextSwing) == "table" and mod.nextSwing[spellId] == true then
+		return true
+	end
+	if type(mod.nextSwingNames) == "table" then
+		local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+		if type(sn) == "string" and sn ~= "" then
+			if sn:find("(", 1, true) then
+				sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+			end
+			for _, n in ipairs(mod.nextSwingNames) do
+				if n == sn then return true end
+			end
+		end
+	end
+	return nil
 end
 
 function ClassDB.ChannelMatch(spellId)
@@ -902,12 +1285,12 @@ function ClassDB.OnPlayerCast(self, spellId, spellName, t)
 	if ch then
 		self._channel = {
 			startedAt = t,
-			untilAt = t + (ch.duration or 6.0) + 0.4,
+			untilAt = t + (ClassDB.EntryField(ch, "duration", ch.duration) or 6.0) + 0.4,
 			lastTickAt = 0,
 			spellId = spellId,
 			tickMin = ch.tickMin or 0.12,
-			interval = ch.interval,
-			school = ch.school,
+			interval = ClassDB.EntryField(ch, "interval", ch.interval),
+			school = ClassDB.EntryField(ch, "school", ch.school),
 		}
 	end
 end
@@ -1066,8 +1449,10 @@ function ClassDB.CastBudget(spellId)
 	end
 	local mod = ClassDB.ActiveModule()
 	local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
-	if type(sn) == "string" and sn ~= "" and sn:find("(", 1, true) then
-		sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+	if type(sn) == "string" and sn ~= "" then
+		if sn:find("(", 1, true) then
+			sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+		end
 	else
 		sn = nil
 	end
@@ -1094,6 +1479,13 @@ function ClassDB.CastBudget(spellId)
 				return ClassDB.NameField(sn, "budget", b)
 			end
 		end
+	end
+	-- User-assigned budget on an undeclared cast (Class page writes a
+	-- name-keyed override): lets a derived Cast row's budget knob act
+	-- as a cleave declaration without a module table.
+	if sn then
+		local ob = tonumber(ClassDB.NameField(sn, "budget", nil))
+		if ob ~= nil and ob >= 1 then return math.floor(ob) end
 	end
 	return nil
 end
@@ -1153,6 +1545,7 @@ if _classCheckFrame then
 	_classCheckFrame:SetScript("OnEvent", function()
 		local tag = ClassDB.PlayerTag()
 		local mod = ClassDB.ActiveModule()
+		if mod then ClassDB.SeedBuffRules() end
 		local msg = ("[ZSBT] Class module: %s -> %s")
 			:format(tostring(tag or "?"), mod and "loaded" or "none (no module for this class)")
 		if ZSBT.Addon and ZSBT.Addon.Print then
