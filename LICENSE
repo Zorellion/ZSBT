@@ -1,0 +1,28 @@
+Zore's Scrolling Battle Text (ZSBT)
+Copyright (c) 2026 Zorellion. All rights reserved.
+
+The source code of this addon is distributed in human-readable form as
+required by Blizzard's addon policy. Source visibility is NOT a grant of
+license to reuse it.
+
+You may:
+  - Use this addon as installed from CurseForge or the official GitHub
+    releases for its intended purpose.
+  - View and study the source code for personal, educational purposes.
+  - Fork this repository on GitHub as permitted by GitHub's Terms of
+    Service (viewing and private study only).
+
+You may NOT, without prior written permission from the copyright holder:
+  - Copy, redistribute, re-upload, or republish this addon or any
+    substantial portion of it, modified or unmodified.
+  - Incorporate this code, or the spellbook-knowledge / learned-attribution
+    systems it implements, into another addon or software product.
+  - Distribute modified versions or derivative works.
+  - Sell this addon or charge any fee related to it.
+
+EXCEPTION: The file Parser/ZBattleText.lua is licensed separately under
+the MIT License (see Parser/LICENSE-ForeverCombatText) and remains
+governed by those terms.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. USE AT
+YOUR OWN RISK.
