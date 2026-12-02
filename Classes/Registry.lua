@@ -1,3 +1,6 @@
+-- ZSBT — Zore's Scrolling Battle Text
+-- Copyright (c) 2026 Zorellion. All rights reserved. See LICENSE.
+--
 -- Classes/Registry.lua — Per-class combat module registry
 --
 -- Each Classes/<Class>.lua file calls ZSBT.ClassDB.Register(tag, module).

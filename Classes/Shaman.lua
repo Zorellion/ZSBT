@@ -84,7 +84,10 @@ mod.exclude = {
 	"Purge",
 	"Greater Purge",
 	"Wind Shear",
-	"Earth Shield",
+	-- Earth Shield is NOT excluded: it heals the shielded target, and
+	-- exclusion strips the cast anchor the outgoing-heal path names
+	-- with — heals land dsid=0 and are suppressed. The no-damage
+	-- verdict already keeps it off damage claims.
 	"Lightning Shield",
 	"Flametongue Weapon",
 	"Frostbrand Weapon",

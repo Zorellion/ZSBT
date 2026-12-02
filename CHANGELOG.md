@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.1.5
+
+### Added
+- **Knowledge knobs now live on Retail**: spell tiles on the Class page expose the overrides the Retail engine actually reads — channel rows get tick interval, aura duration, school, and tolerance (tolerance only for `aoe = true` entries, matching its phase-lock consumer); HoT rows get interval and duration; DoT rows get school (feeds the shared school-fit vetoes). The era-only cadence kit (first-tick delay, priority, ignore-learned, DoT timing) stays Forever-gated, and the "Forever only" note now appears only on DoT rows where it's still true.
+- **LICENSE file**: the project now ships an explicit license — All Rights Reserved, source-visible for inspection as required by Blizzard's addon policy; no copying, redistribution, or derivative works. `Parser/ZBattleText.lua` remains MIT under its own license file. Copyright headers added to the core knowledge files (`Classes/Spellbook.lua`, `Classes/Registry.lua`, `Parser/Event_Collector.lua`).
+
+### Fixed
+- **Wand Shoot never claimed on Forever under v2 source mode** — in source-classification mode every own damage line collapses to kind "direct", so the literal `{ranged}` line probes could never match and Shoot wounds emitted as icon-less auto-attacks. Ranged-line probes now widen to include `direct` only when source mode is active (palette mode unchanged). The `{melee,ranged}` channel-wave veto intentionally stays literal — source mode can't distinguish a swing, so the permissive fallback stands.
+- **Channel interval overrides were dead writes** — `dotTickInterval`, `channelTickFloorOk`, and the off-target channel phase-lock read `ChannelMatch().interval` raw while the rec seed resolved `EntryField`. All three now honor user overrides (also makes the Retail-exposed interval knob real).
+- **Retail: Earth Shield and Health Funnel unexcluded** — real outgoing heals were suppressed by the cast-anchor exclusion, same class of bug as the era heal fix in 4.1.4.
+
 ## 4.1.4
 
 ### Added

@@ -942,23 +942,31 @@ local function buildClassPage(pf)
 
 		local ef = ZSBT.ClassDB.EntryField
 
-		-- Per-kind control set: dots expose the full cadence kit, channels
-		-- tolerance+priority, casts only enabled+budget. The cadence knobs
-		-- (learn/tolerance/delay/duration/priority) only feed the era
-		-- attribution machinery — gated to Forever until the retail side
-		-- learns to read them.
+		-- Per-kind control set. The dot cadence machinery is era-only
+		-- (DotCadenceDisambig hard-returns false on Retail), so dot timing
+		-- knobs stay Forever-gated. But the shared paths Retail does run
+		-- read real overrides: the channel claim window reads duration,
+		-- the tick floor reads interval, the hot-rec cadence reads
+		-- interval/duration, and the school vetoes read school on
+		-- dot/channel entries — those knobs are live on Retail too.
+		-- Channel tolerance only feeds the aoe-gated off-target
+		-- phase-lock, so it shows per-entry, not per-kind.
 		local isDot, isChan, isCast = kind == "dot", kind == "channel", kind == "cast"
 		local isHot = kind == "hot"
 		local isForever = ZSBT.ClassDB.IsForever and ZSBT.ClassDB.IsForever()
-		local cadence = (isDot or isChan) and isForever
+		local tolLive = (isDot and isForever) or (isChan and entry and entry.aoe == true)
+		local durLive = isChan or isHot or (isDot and isForever)
+		local priLive = (isDot or isChan) and isForever
+		local ivLive = isChan or isHot or (isDot and isForever)
+		local schLive = isDot or isChan
 		dW.cbNoLearn:SetShown(isDot and isForever)
-		dW.tol.lbl:SetShown(cadence); dW.tol.eb:SetShown(cadence)
+		dW.tol.lbl:SetShown(tolLive); dW.tol.eb:SetShown(tolLive)
 		dW.fd.lbl:SetShown(isDot and isForever); dW.fd.eb:SetShown(isDot and isForever)
-		dW.dur.lbl:SetShown((isDot or isChan or isHot) and isForever); dW.dur.eb:SetShown((isDot or isChan or isHot) and isForever)
-		dW.pri.lbl:SetShown(cadence); dW.pri.eb:SetShown(cadence)
+		dW.dur.lbl:SetShown(durLive); dW.dur.eb:SetShown(durLive)
+		dW.pri.lbl:SetShown(priLive); dW.pri.eb:SetShown(priLive)
 		dW.bud.lbl:SetShown(isCast); dW.bud.eb:SetShown(isCast)
-		dW.iv.lbl:SetShown((isDot or isChan or isHot) and isForever); dW.iv.eb:SetShown((isDot or isChan or isHot) and isForever)
-		dW.sch.lbl:SetShown(cadence); dW.sch.eb:SetShown(cadence)
+		dW.iv.lbl:SetShown(ivLive); dW.iv.eb:SetShown(ivLive)
+		dW.sch.lbl:SetShown(schLive); dW.sch.eb:SetShown(schLive)
 
 		if entry then
 			-- Buff rows bind the auraRules store, not spellOverrides —
@@ -1024,7 +1032,7 @@ local function buildClassPage(pf)
 		if type(effSch) == "number" then
 			bits[#bits + 1] = "school " .. effSch
 		end
-		if (isDot or isChan or isHot) and not isForever then
+		if isDot and not isForever then
 			bits[#bits + 1] = L["timing knobs apply to the Forever client only"]
 		end
 		local prof = ZSBT.db and ZSBT.db.profile

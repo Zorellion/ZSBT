@@ -1,3 +1,6 @@
+-- ZSBT — Zore's Scrolling Battle Text
+-- Copyright (c) 2026 Zorellion. All rights reserved. See LICENSE.
+--
 -- Classes/Spellbook.lua — Live spellbook knowledge layer
 --
 -- Enumerates the player's (and pet's) current spellbook and derives a

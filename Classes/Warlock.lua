@@ -42,7 +42,10 @@ mod.channels = {
 -- make-it-work recency claim, and they must not suppress DoT
 -- attribution as a "recent cast". NEVER list a dot/channel name.
 mod.exclude = {
-	"Health Funnel",
+	-- Health Funnel is NOT excluded: it heals the pet, and exclusion
+	-- strips the cast anchor the outgoing-heal path names with —
+	-- heals land dsid=0 and are suppressed. The no-damage verdict
+	-- already keeps it off damage claims.
 	"Fear",
 	"Howl of Terror",
 	"Banish",

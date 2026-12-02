@@ -1,3 +1,6 @@
+-- ZSBT — Zore's Scrolling Battle Text
+-- Copyright (c) 2026 Zorellion. All rights reserved. See LICENSE.
+--
 --==================================--
 -- Module Setup
 --==================================--
@@ -1347,10 +1350,16 @@ local function dotTickInterval(spellId, entry)
 	end
 	-- Channel-owned sids: the module's channel interval is the tick period
 	-- (era drains tick at 1s; a 2.0 default would reject real ticks).
+	-- EntryField resolves user overrides — a written interval knob must
+	-- bind here or it's a dead dial.
 	if ZSBT.ClassDB and ZSBT.ClassDB.ChannelMatch then
 		local ch = ZSBT.ClassDB.ChannelMatch(spellId)
-		if ch and type(ch.interval) == "number" and ch.interval > 0 then
-			return ch.interval, true
+		if ch then
+			local chIv = ZSBT.ClassDB.EntryField
+				and ZSBT.ClassDB.EntryField(ch, "interval", ch.interval) or ch.interval
+			if type(chIv) == "number" and chIv > 0 then
+				return chIv, true
+			end
 		end
 	end
 	return DOT_DEFAULT_TICK_INTERVAL, false
@@ -2004,7 +2013,9 @@ local function resolveOffTargetChannel(self, t, school)
 		and zbtVeto:PeekDamageLine(t, 0.30, { melee = true, ranged = true }) ~= nil then
 		return nil
 	end
-	local iv = (type(ent.interval) == "number" and ent.interval > 0) and ent.interval or nil
+	local iv = (ZSBT.ClassDB.EntryField
+		and ZSBT.ClassDB.EntryField(ent, "interval", ent.interval)) or ent.interval
+	iv = (type(iv) == "number" and iv > 0) and iv or nil
 	if iv then
 		local anchor = (type(ch.lastTickAt) == "number" and ch.lastTickAt > 0 and ch.lastTickAt)
 			or (type(ch.startedAt) == "number" and ch.startedAt)
@@ -2477,6 +2488,18 @@ local function cachedHasTargetDebuffSpellId(spellId)
 	return result
 end
 
+-- Ranged-line probe honoring v2 source mode: own damage lines collapse
+-- to kind "direct" there (ownClassToKind — MINE is a source class, not
+-- an event kind), so a literal { ranged = true } request can never
+-- match and wand claims starve. In palette mode wand shots carry the
+-- real ranged kind, so the set stays literal off source mode.
+local function peekRangedLine(zbt, t, window, includeConsumed)
+	if not (zbt and zbt.PeekDamageLine) then return nil end
+	local kinds = { ranged = true }
+	if zbt._srcMode == true then kinds.direct = true end
+	return zbt:PeekDamageLine(t, window, kinds, includeConsumed)
+end
+
 -- Era multi-dot picker (mod.dotCadenceDisambig): instead of naming the
 -- most recent dot, evaluate every periodic sid in the window against the
 -- wound's school, target-debuff presence, and per-dot cadence. Exactly
@@ -2512,8 +2535,8 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 	-- dot tick (the derived NOT: ranged line => not-periodic). A tick
 	-- line still wins a same-instant collision (real tick + real shot).
 	-- includeConsumed: the shot's own claim may have eaten the line.
-	if tickLine == nil and self._wandSid ~= nil and zbt and zbt.PeekDamageLine
-		and zbt:PeekDamageLine(t, 0.35, { ranged = true }, true) ~= nil then
+	if tickLine == nil and self._wandSid ~= nil
+		and peekRangedLine(zbt, t, 0.35, true) ~= nil then
 		return nil
 	end
 	-- Drain co-heal evidence: entries flagging drains damage AND heal
@@ -3154,7 +3177,7 @@ local function pickWandShot(self, t, school)
 	if not rangedNameEnabledOk(sid) then return nil end
 	local zbt = ZSBT.ZBattleText
 	if not (zbt and zbt.PeekDamageLine) then return nil end
-	if zbt:PeekDamageLine(t, 0.35, { ranged = true }, true) == nil then return nil end
+	if peekRangedLine(zbt, t, 0.35, true) == nil then return nil end
 	return sid
 end
 -- handleUnitCombat is at the 60-upvalue ceiling — reach it through
@@ -3887,8 +3910,12 @@ end
 local function channelTickFloorOk(spellId, dt)
 	if not (ZSBT.ClassDB and ZSBT.ClassDB.ChannelMatch) then return true end
 	local ch = ZSBT.ClassDB.ChannelMatch(spellId)
-	if ch and type(ch.interval) == "number" and ch.interval > 0 then
-		return dt >= ch.interval * 0.8
+	if ch then
+		local chIv = ZSBT.ClassDB.EntryField
+			and ZSBT.ClassDB.EntryField(ch, "interval", ch.interval) or ch.interval
+		if type(chIv) == "number" and chIv > 0 then
+			return dt >= chIv * 0.8
+		end
 	end
 	return true
 end
@@ -7947,7 +7974,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							-- (disambig picker's wand veto, applied to the anchor path;
 							-- includeConsumed — the shot's own claim may have eaten it.)
 							local zbtW = ZSBT.ZBattleText
-							if zbtW and zbtW.PeekDamageLine and zbtW:PeekDamageLine(t, 0.35, { ranged = true }, true) ~= nil then
+							if peekRangedLine(zbtW, t, 0.35, true) ~= nil then
 								shotProof = self._wandSid
 							end
 						end
