@@ -104,7 +104,72 @@ mod.castBudgetNames = {
 -- useful foreign-school line exists for this class.
 mod.schoolsAny = true
 
--- Pet melee is real damage — existing engine routes name it.
+-- Pet damage contract — era warlock ships these hooks; without them a pet
+-- hit fails petEligibleHit, falls to the player path, and the cls=pet line
+-- vetoes it there: the damage vanishes instead of scrolling.
+--
+-- Forever pet proof is line-class based: the v2 source classifier tags
+-- pet damage cls=pet (kind "melee") while own damage collapses to
+-- "direct". _petCasts records (real pet UNIT_SPELLCAST_SUCCEEDED casts —
+-- Bite/Claw verified in Forever logs) name spell hits; melee claims the
+-- MY_PET line downstream.
+mod.petExecuted = {
+	[34026] = true, -- Kill Command (pet strike), if Forever keeps the era id
+}
+
+-- No school signature: hunter pet damage overlaps the player's own
+-- schools, and era-correct claims come from cast records (same reasoning
+-- as era warlock — a recordless claim is a misroute).
+function mod.petSchoolHit(school, helpers)
+	return false
+end
+
+function mod.petSchoolHitRecent(self, school, lastPlayerSpellId, helpers)
+	return false
+end
+
+-- Physical pet eligibility: hunter pets melee constantly, so a school-1
+-- hit the player's swing does NOT explain is pet-eligible. Only reached
+-- when swingEvidence already ruled out the player's auto.
+function mod.petPhysicalHit(school, helpers)
+	return helpers and helpers.safeNumber and helpers.safeNumber(school)
+		and school == 1
+end
+
+-- Auto-attack line restriction (palette mode only — srcMode bypasses this
+-- table: own lines are all "direct" there): ranged shots produce
+-- RANGE_DAMAGE lines while pet melee produces the pet line, so auto
+-- claims stay on ranged and the melee line stays free for pet proof.
+function mod.autoLineKinds(helpers)
+	return { ranged = true }
+end
+
+-- Swing evidence via line-class peek: a melee-classified (cls=pet) line
+-- near the wound is a pet swing — unless the player is also meleeing
+-- (PLAYER_SWING stamps _swingAt.melee), where the lines can't separate
+-- the swings. An own-classified (ranged/direct) line means the player's
+-- shot explains the hit. Neither buffered: nil = permissive.
+function mod.swingEvidence(self, t, helpers)
+	local zbt = ZSBT.ZBattleText
+	if not (zbt and zbt.PeekDamageLine) then return nil end
+	if zbt:PeekDamageLine(t, 1.0, { melee = true }) then
+		local mAt = self._swingAt and self._swingAt.melee
+		if type(mAt) == "number" and (t - mAt) <= 1.2 then return nil end
+		return false
+	end
+	if zbt:PeekDamageLine(t, 1.0, { ranged = true, direct = true }) then return true end
+	return nil
+end
+
+-- Name physical pet hits "Auto Attack" (6603) when the user opts in —
+-- the hit still must claim a MY_PET line downstream, so the name can only
+-- land on class-proven pet damage. Class-page toggle, default off.
+function mod.resolvePetMelee(self, helpers)
+	local cm = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.classModule
+	if cm and cm.namePetMelee == true then return 6603 end
+	return nil
+end
+
 mod.toggles = {
 	namePetMelee = true,
 }

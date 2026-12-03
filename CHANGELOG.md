@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.1.6
+
+### Fixed
+- **Killing blow announces firing on other players' kills (Forever, ungrouped)** — the "X dies." witness paths trusted name+recency whenever you weren't in a group, but `CHAT_MSG_COMBAT_HOSTILE_DEATH` fires for every nearby hostile death: a co-player killing a same-named packmate announced as your kill. Name-keyed fallbacks now survive only where GUID data can't exist (instances/BGs); in the open world the victim's GUID must prove dead — via the died-record or a new unit-token probe (`utGuidDeadState`, resolves the GUID through nameplate/target tokens to `UnitIsDeadOrGhost`). A victim that resolves **alive** is conclusive — suppressed as a packmate echo. Solo XP-credited death lines ("dies, you gain N experience") remain conclusive — solo XP only credits your own kills. Added an 8s GUID claim so a corpse still resolving dead can't re-announce on a later packmate's death.
+- **Hunter pet damage never showed on Forever** — the era Hunter module was missing the entire pet contract (`petSchoolHit`/`petPhysicalHit`/`swingEvidence`/`resolvePetMelee`/`autoLineKinds`) that era Warlock ships. Pet hits failed `petEligibleHit`, fell to the player path, and the `cls=pet` line vetoed them there — vanishing completely. Era Hunter now ports the contract adapted for Forever's source classification: `cls=pet` (melee-kind) lines are the pet signature, `petPhysicalHit` marks school-1 eligibility, `swingEvidence` separates player melee-weave from pet swings via `_swingAt.melee`, `petExecuted` covers Kill Command, and `resolvePetMelee` names "Auto Attack" (6603) under the existing `namePetMelee` toggle.
+
 ## 4.1.5
 
 ### Added

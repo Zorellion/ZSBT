@@ -2772,6 +2772,15 @@ function Core:InitKillAnnouncer()
 				return
 			end
 			Core._utFireKeys[key] = t0
+			-- Longer claim on the victim GUID: a corpse keeps resolving dead
+			-- on its nameplate, so a same-named packmate's "X dies." seconds
+			-- later would re-prove this kill. GUID-keyed so real kills on
+			-- other units still announce.
+			Core._utDeadClaimed = Core._utDeadClaimed or {}
+			Core._utDeadClaimed[key] = t0
+			for g, at in pairs(Core._utDeadClaimed) do
+				if (t0 - at) > 8 then Core._utDeadClaimed[g] = nil end
+			end
 		end
 		if type(targetName) == "string" and targetName ~= "" and targetName ~= "Target" then
 			Core._utFireNames = Core._utFireNames or {}
@@ -2866,6 +2875,44 @@ function Core:InitKillAnnouncer()
 	-- WHICH unit died, `_ownAtByGuid` says we hit it.
 	local function utInGroup()
 		return IsInGroup and IsInGroup() == true
+	end
+
+	-- Open-world death proof: resolve a GUID to any visible unit token and
+	-- read UnitIsDeadOrGhost. true = dead now; false = alive, a conclusive
+	-- negative (the "X dies." line named a same-named packmate); nil =
+	-- unresolvable (corpse cleaned, out of range, or secret — restricted
+	-- contexts land here, where the name-keyed fallbacks remain necessary).
+	local function utGuidDeadState(guid)
+		if type(guid) ~= "string" or guid == "" then return nil end
+		if ZSBT.IsSafeString and not ZSBT.IsSafeString(guid) then return nil end
+		local function stateOf(tok)
+			local okG, g = pcall(UnitGUID, tok)
+			if not okG or type(g) ~= "string" or g ~= guid
+				or (ZSBT.IsSafeString and not ZSBT.IsSafeString(g)) then
+				return nil
+			end
+			local okD, d = pcall(UnitIsDeadOrGhost, tok)
+			if not okD then return nil end
+			local b = safeBool(d)
+			if b == nil then return nil end
+			return b == true
+		end
+		if UnitTokenFromGUID then
+			local okT, tok = pcall(UnitTokenFromGUID, guid)
+			if okT and type(tok) == "string" and tok ~= "" then
+				local r = stateOf(tok)
+				if r ~= nil then return r end
+			end
+		end
+		for _, tok in ipairs({ "target", "targettarget", "focus", "mouseover" }) do
+			local r = stateOf(tok)
+			if r ~= nil then return r end
+		end
+		for i = 1, 40 do
+			local r = stateOf("nameplate" .. i)
+			if r ~= nil then return r end
+		end
+		return nil
 	end
 
 	-- Resolve a victim NAME to a dead GUID we own-hit: the same GUID must
@@ -3316,6 +3363,21 @@ function Core:InitKillAnnouncer()
 						if Core._utTrace or dl >= 4 then
 							SafePrint("|cFF00CC66[UT]|r clear-dead-veto guid=" .. dbgSafe(Core._utLastTargetGUID))
 						end
+					elseif witnessed and Core._utLastTargetDead ~= true
+						and utGuidDeadState(Core._utLastTargetGUID) == false then
+						-- The cleared target still lives — the witness named a
+						-- same-named packmate; this clear was a deselect.
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r clear-wit-alive guid=" .. dbgSafe(Core._utLastTargetGUID))
+						end
+					elseif witnessed and Core._utDeadClaimed
+						and type(Core._utDeadClaimed[Core._utLastTargetGUID]) == "number"
+						and (tNow - Core._utDeadClaimed[Core._utLastTargetGUID]) <= 8 then
+						-- Already announced this victim's death — the witness
+						-- is a same-named packmate echo of the claimed corpse.
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r clear-wit-dup guid=" .. dbgSafe(Core._utLastTargetGUID))
+						end
 					elseif witnessed and utInGroup() and Core._utLastTargetDead ~= true then
 						-- Group + name-only witness: a party member's kill on
 						-- a same-named packmate writes an identical "X dies"
@@ -3533,19 +3595,54 @@ local okDead, isDead = pcall(_secTargetDead)
 				end
 				local cand = Core._utClearCands and Core._utClearCands[wtn]
 				if cand and cand.at and (tW - cand.at) <= 1.5 then
-					if utInGroup() then
-						-- Name-keyed confirm is ambiguous in a group — a
-						-- party member's kill on a same-named packmate writes
-						-- the same line. Leave the cand pending; the
-						-- GUID-exact unitdied-cand path confirms instead.
-						if Core._utTrace or dl >= 4 then
-							SafePrint("|cFF00CC66[UT]|r clear-wit-ambg tn=" .. dbgSafe(wtn))
+					-- The cand armed on a clear with no death evidence — maybe
+					-- a deselect — so the witness must prove the CAND'S OWN
+					-- guid died. A same-named packmate's death (a co-player's
+					-- kill included) writes an identical line; the name-only
+					-- confirm survives only where GUID data can't exist, or
+					-- the cand never got a guid stamped.
+					local cg = cand.guid
+					local xpCredited = (event == "CHAT_MSG_COMBAT_XP_GAIN") and not utInGroup()
+					local dAt = cg and Core._utDiedGuids and Core._utDiedGuids[cg]
+					local guidDead = type(dAt) == "number" and (tW - dAt) <= 1.5 and (tW - dAt) >= -0.5
+					local dst = (not guidDead and cg) and utGuidDeadState(cg) or nil
+					if dst == true then guidDead = true end
+					local claimed = cg and Core._utDeadClaimed and Core._utDeadClaimed[cg]
+					claimed = (type(claimed) == "number") and (tW - claimed) <= 8
+					if xpCredited or (guidDead and not claimed
+						and not foreignBlowNear(cg, dAt or tW)) then
+						Core._utClearCands[wtn] = nil
+						Core._utDeathWitness[wtn] = nil
+						if cg and Core._utDiedGuids then Core._utDiedGuids[cg] = nil end
+						if cg then
+							Core._utDeadClaimed = Core._utDeadClaimed or {}
+							Core._utDeadClaimed[cg] = tW
 						end
-					else
+						FireUT(wtn, "clear-witnessed")
+						return
+					elseif dst == false then
+						-- The cleared unit lives — a deselect, not a kill; the
+						-- dead one is a packmate. Fall through so the last-
+						-- victim check can still claim an XP-credited kill.
+						Core._utClearCands[wtn] = nil
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r cand-alive tn=" .. dbgSafe(wtn))
+						end
+					elseif guidDead then
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r cand-veto tn=" .. dbgSafe(wtn)
+								.. " claimed=" .. dbgSafe(claimed))
+						end
+					elseif (not cg or utRestrictedContext()) and not utInGroup() then
+						-- Solo with no provable guid (never stamped, or
+						-- restricted data): the name confirm is all there is.
 						Core._utClearCands[wtn] = nil
 						Core._utDeathWitness[wtn] = nil
 						FireUT(wtn, "clear-witnessed")
 						return
+					elseif Core._utTrace or dl >= 4 then
+						SafePrint("|cFF00CC66[UT]|r clear-wit-ambg tn=" .. dbgSafe(wtn)
+							.. " dst=" .. dbgSafe(dst))
 					end
 				end
 				-- No pending clear: the victim may have died untargeted (e.g. a
@@ -3561,20 +3658,57 @@ local okDead, isDead = pcall(_secTargetDead)
 				local lAge = lAt and (tW - lAt) or nil
 				if ZSBT.IsSafeString and ZSBT.IsSafeString(lName) and lName == wtn
 					and lAge and lAge <= 3.0 then
-					if utInGroup() then
-						local lG = ec._lastOutgoingCombatTargetGUID
-						local dAt = lG and Core._utDiedGuids and Core._utDiedGuids[lG]
-						if type(dAt) == "number" and (tW - dAt) <= 1.5
-							and (tW - dAt) >= -0.5 and not foreignBlowNear(lG, dAt) then
-							Core._utDeathWitness[wtn] = nil
-							FireUT(wtn, "witness")
-						elseif Core._utTrace or dl >= 4 then
-							SafePrint("|cFF00CC66[UT]|r witness-ambg tn=" .. dbgSafe(wtn)
+					-- "X dies." fires for EVERY nearby hostile death — a
+					-- co-player's kill on a same-named packmate writes the
+					-- same line, so name+recency alone can't claim it where
+					-- real data exists. Proof, in order: a solo XP-credited
+					-- death line (own XP only credits our kills); our last
+					-- victim's GUID on the died record or resolving dead on
+					-- a unit token — foreign-blow vetoed; and only where
+					-- GUID data can't exist (restricted contexts) or no
+					-- guid was ever stamped, the legacy name+recency. Our
+					-- victim still ALIVE is conclusive against — the dead
+					-- one was a packmate.
+					local lG = ec._lastOutgoingCombatTargetGUID
+					local xpCredited = (event == "CHAT_MSG_COMBAT_XP_GAIN") and not utInGroup()
+					local dAt = lG and Core._utDiedGuids and Core._utDiedGuids[lG]
+					local guidDead = type(dAt) == "number" and (tW - dAt) <= 1.5 and (tW - dAt) >= -0.5
+					local dst = (not guidDead and lG) and utGuidDeadState(lG) or nil
+					if dst == true then guidDead = true end
+					local claimed = lG and Core._utDeadClaimed and Core._utDeadClaimed[lG]
+					claimed = (type(claimed) == "number") and (tW - claimed) <= 8
+					if xpCredited then
+						Core._utDeathWitness[wtn] = nil
+						if lG and Core._utDiedGuids then Core._utDiedGuids[lG] = nil end
+						if lG then
+							Core._utDeadClaimed = Core._utDeadClaimed or {}
+							Core._utDeadClaimed[lG] = tW
+						end
+						FireUT(wtn, "witness")
+					elseif dst == false then
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r witness-packmate tn=" .. dbgSafe(wtn)
 								.. " lG=" .. dbgSafe(lG))
 						end
-					else
+					elseif guidDead and not claimed and not foreignBlowNear(lG, dAt or tW) then
+						Core._utDeathWitness[wtn] = nil
+						if lG and Core._utDiedGuids then Core._utDiedGuids[lG] = nil end
+						Core._utDeadClaimed = Core._utDeadClaimed or {}
+						Core._utDeadClaimed[lG] = tW
+						FireUT(wtn, "witness")
+					elseif guidDead then
+						if Core._utTrace or dl >= 4 then
+							SafePrint("|cFF00CC66[UT]|r witness-veto tn=" .. dbgSafe(wtn)
+								.. " claimed=" .. dbgSafe(claimed))
+						end
+					elseif (not lG or utRestrictedContext()) and not utInGroup() then
+						-- No provable guid and solo: name+recency is all
+						-- there is (instances/BGs carry secret data).
 						Core._utDeathWitness[wtn] = nil
 						FireUT(wtn, "witness")
+					elseif Core._utTrace or dl >= 4 then
+						SafePrint("|cFF00CC66[UT]|r witness-ambg tn=" .. dbgSafe(wtn)
+							.. " lG=" .. dbgSafe(lG) .. " dst=" .. dbgSafe(dst))
 					end
 					return
 				end
