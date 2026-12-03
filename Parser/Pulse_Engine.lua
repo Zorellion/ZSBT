@@ -1302,48 +1302,76 @@ function Engine:flushBucket()
 				local petConf = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.pets
 				if petConf and petConf.showHealing == true then
 					local val = sample.amount
-					if type(val) == "number" then
+					if val == nil and sample.rawPipeId then
+						local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+						val = ec and ec._rawPipe and ec._rawPipe[sample.rawPipeId]
+						if ec and ec._rawPipe then
+							ec._rawPipe[sample.rawPipeId] = nil
+						end
+					end
+					local text = nil
+					if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(val) then
 						local minT = tonumber(petConf.healMinThreshold) or 0
 						if minT <= 0 or val >= minT then
 							local rounded = math.floor(val + 0.5)
 							if rounded > 0 then
-								local text = "+" .. tostring(rounded)
-								if sample.spellId and ZSBT.CleanSpellName then
-									local nm = ZSBT.CleanSpellName(sample.spellId)
-									if nm then
-										text = text .. " " .. nm
-									end
-								end
-								local prof = ZSBT.db and ZSBT.db.profile
-								local area = petConf.healScrollArea or petConf.scrollArea or "Outgoing"
-								if prof and prof.scrollAreas and type(area) == "string" then
-									if prof.scrollAreas[area] == nil then
-										area = "Outgoing"
-									end
-								end
-								local color
-								local baseCol = petConf and petConf.incomingHealColor
-								local critCol = petConf and petConf.incomingHealCritColor
-								if sample.isCrit == true and type(critCol) == "table" then
-									color = { r = critCol.r or 0.80, g = critCol.g or 1.00, b = critCol.b or 0.00 }
-								elseif type(baseCol) == "table" then
-									color = { r = baseCol.r or 0.60, g = baseCol.g or 0.80, b = baseCol.b or 0.60 }
-								elseif sample.isCrit == true then
-									color = _PET_HEAL_COLOR_CRIT
-								else
-									color = _PET_HEAL_COLOR_BASE
-								end
-								local meta = { kind = "pet_heal", isCrit = sample.isCrit == true, traceId = sample.traceId }
-								if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
-									ZSBT.Core.Display:Emit(area, text, color, meta)
-								elseif ZSBT.DisplayText then
-									ZSBT.DisplayText(area, text, color, meta)
-								end
+								text = "+" .. tostring(rounded)
 							end
+						end
+					elseif val ~= nil then
+						-- Secret amount: cannot be compared or concatenated in
+						-- Lua. Evaluate C-side with the sign baked into the
+						-- format; failure drops the entry (same convention as
+						-- the incoming-damage path below).
+						if ZSBT.EvaluateDisplayAmount then
+							text = ZSBT.EvaluateDisplayAmount(val, "+%.0f")
+							if ZSBT.IsSafeString and ZSBT.IsSafeString(text)
+								and (text == "+0" or text == "0") then
+								text = nil
+							end
+						end
+					end
+					if text then
+						if sample.spellId and ZSBT.CleanSpellName then
+							local nm = ZSBT.CleanSpellName(sample.spellId)
+							if nm then
+								text = text .. " " .. nm
+							end
+						end
+						local prof = ZSBT.db and ZSBT.db.profile
+						local area = petConf.healScrollArea or petConf.scrollArea or "Outgoing"
+						if prof and prof.scrollAreas and type(area) == "string" then
+							if prof.scrollAreas[area] == nil then
+								area = "Outgoing"
+							end
+						end
+						local color
+						local baseCol = petConf and petConf.incomingHealColor
+						local critCol = petConf and petConf.incomingHealCritColor
+						if sample.isCrit == true and type(critCol) == "table" then
+							color = { r = critCol.r or 0.80, g = critCol.g or 1.00, b = critCol.b or 0.00 }
+						elseif type(baseCol) == "table" then
+							color = { r = baseCol.r or 0.60, g = baseCol.g or 0.80, b = baseCol.b or 0.60 }
+						elseif sample.isCrit == true then
+							color = _PET_HEAL_COLOR_CRIT
+						else
+							color = _PET_HEAL_COLOR_BASE
+						end
+						local meta = { kind = "pet_heal", isCrit = sample.isCrit == true, traceId = sample.traceId }
+						if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
+							ZSBT.Core.Display:Emit(area, text, color, meta)
+						elseif ZSBT.DisplayText then
+							ZSBT.DisplayText(area, text, color, meta)
 						end
 					end
 				else
 					-- Default behavior: treat as normal Outgoing Healing.
+					if sample.rawPipeId then
+						local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+						if ec and ec._rawPipe then
+							ec._rawPipe[sample.rawPipeId] = nil
+						end
+					end
 					self:_emitOutgoing({
 						kind = "heal",
 						amount = sample.amount,

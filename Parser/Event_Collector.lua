@@ -6299,9 +6299,10 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 
 	-- PET: pet incoming damage / healing (UNIT_COMBAT("pet") reports events happening to the pet)
 	if unit == "pet" then
-		if H.arePetsEnabled() ~= true then
-			return
-		end
+		-- Incoming events are NOT gated on pets.enabled — that toggle owns
+		-- outgoing pet damage only. Incoming heals/damage have their own
+		-- display toggles (showHealing / showIncomingDamage) downstream;
+		-- killing them here made "pet damage off" also hide pet heals.
 		local actionStr = ZSBT.IsSafeString(action) and action or nil
 		if actionStr == "HEAL" then
 			local numAmount = nil
@@ -6315,10 +6316,17 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					amtText = s
 				end
 			end
+			-- Raw amount goes through the pipe too — on secret clients the
+			-- numeric read is nil and only the raw value can be rendered
+			-- C-side at display time (EvaluateDisplayAmount).
+			local pipeId = self._rawPipeCount + 1
+			self._rawPipeCount = pipeId
+			self._rawPipe[pipeId] = amount
 			H.emit("PET_HEAL_LOG", {
 				timestamp = H.now(),
 				amount = numAmount,
 				amountText = amtText,
+				rawPipeId = pipeId,
 				spellId = nil,
 				spellName = nil,
 				isCrit = isCrit,

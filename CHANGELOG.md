@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.7
+
+### Fixed
+- **Incoming pet heals could not be seen or routed** — two stacked gates. First, the `UNIT_COMBAT("pet")` handler wrapped ALL incoming pet events in `arePetsEnabled()`, so disabling outgoing pet damage also silently dropped incoming heals and incoming damage before they could emit. The gate is removed — incoming pet events flow unconditionally, with display decided by their own toggles (`showHealing`, `showIncomingDamage`). Second, on secret-value clients (Forever, Retail 12.x) the heal amount arrives as a secret: the `PET_HEAL_LOG` render compared/concatenated `sample.amount`/`amountText` in Lua, which secrets forbid — the branch silently no-oped (or errored) and nothing displayed. The emit now carries the raw amount via `rawPipeId` (the `PET_INCOMING_DAMAGE` convention) and the render evaluates it C-side through `ZSBT.EvaluateDisplayAmount(val, "+%.0f")` — `SetFormattedText` resolves secrets where Lua cannot, sign baked into the format. With "Show Incoming Pet Healing" off, heals continue to surface in the normal outgoing-heal lane; `healMinThreshold` cannot filter secret amounts (no readable value to compare), so all heals render when the toggle is on.
+
 ## 4.1.6
 
 ### Fixed
