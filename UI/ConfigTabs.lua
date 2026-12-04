@@ -3669,6 +3669,98 @@ function ZSBT.BuildTab_Notifications()
 					set = function(_, v) setCat(key, v) end,
 				}
 				args.route = routeSelect(key, 1.1)
+				if key == "playerXP" then
+					local function xpSparkleConf()
+						local p = ZSBT.db and ZSBT.db.profile
+						local t = p and p.notificationsPerType
+						return (type(t) == "table" and type(t.playerXP) == "table") and t.playerXP or {}
+					end
+					local function xpSparkleSet(k, v)
+						ZSBT.db.profile.notificationsPerType = ZSBT.db.profile.notificationsPerType or {}
+						local t = ZSBT.db.profile.notificationsPerType
+						t.playerXP = t.playerXP or {}
+						t.playerXP[k] = v
+						LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+					end
+					local function xpSparkleOff()
+						return not (xpSparkleConf().sparkle ~= false)
+					end
+					args.xpSparkle = {
+						type = "toggle",
+						name = L["Sparkle Effect"],
+						desc = L["Show a continuous sparkle effect around the XP gain notification while it is visible."],
+						order = 1.12,
+						width = "normal",
+						get = function() return xpSparkleConf().sparkle ~= false end,
+						set = function(_, v) xpSparkleSet("sparkle", v and true or false) end,
+					}
+					args.xpSparkleStyle = {
+						type = "select",
+						name = L["Sparkle Style"],
+						desc = L["Shimmer: orbiting star motes that twinkle. Fireworks: a launch burst every pulse. Halo Only: just the soft glow, no motes."],
+						order = 1.125,
+						width = "normal",
+						disabled = xpSparkleOff,
+						values = {
+							shimmer = L["Shimmer"],
+							fireworks = L["Fireworks"],
+							halo = L["Halo Only"],
+						},
+						get = function()
+							local v = xpSparkleConf().sparkleStyle
+							return (type(v) == "string" and v ~= "") and v or "shimmer"
+						end,
+						set = function(_, v) xpSparkleSet("sparkleStyle", v) end,
+					}
+					args.xpSparkleUseEventColor = {
+						type = "toggle",
+						name = L["Match Notification Color"],
+						desc = L["Tint the sparkle with the notification's own color instead of a custom color."],
+						order = 1.13,
+						width = "normal",
+						disabled = xpSparkleOff,
+						get = function() return xpSparkleConf().sparkleUseEventColor ~= false end,
+						set = function(_, v) xpSparkleSet("sparkleUseEventColor", v and true or false) end,
+					}
+					args.xpSparkleColor = {
+						type = "color",
+						name = L["Sparkle Color"],
+						order = 1.14,
+						width = "normal",
+						disabled = function()
+							return xpSparkleOff() or xpSparkleConf().sparkleUseEventColor ~= false
+						end,
+						get = function()
+							local c = xpSparkleConf().sparkleColor
+							if type(c) == "table" then return c.r or 0.6, c.g or 0.4, c.b or 1.0 end
+							return 0.6, 0.4, 1.0
+						end,
+						set = function(_, r, g, b)
+							xpSparkleSet("sparkleColor", { r = r, g = g, b = b })
+						end,
+					}
+					args.xpSparkleScale = {
+						type = "range",
+						name = L["Sparkle Scale"],
+						order = 1.15,
+						width = "normal",
+						min = 0.5, max = 2.5, step = 0.05,
+						disabled = xpSparkleOff,
+						get = function() return tonumber(xpSparkleConf().sparkleScale) or 1 end,
+						set = function(_, v) xpSparkleSet("sparkleScale", v) end,
+					}
+					args.xpSparkleDuration = {
+						type = "range",
+						name = L["Sparkle Pulse"],
+						desc = L["Seconds per sparkle pulse — the ring expand+fade cycle and the mote twinkle speed."],
+						order = 1.16,
+						width = "normal",
+						min = 0.3, max = 3.0, step = 0.05,
+						disabled = xpSparkleOff,
+						get = function() return tonumber(xpSparkleConf().sparkleDuration) or 1.0 end,
+						set = function(_, v) xpSparkleSet("sparkleDuration", v) end,
+					}
+				end
 				if key == "lootMoney" then
 					args.moneyFormat = {
 						type = "select",
@@ -6243,6 +6335,8 @@ local PET_CRIT_KEYS = {
 	petCritDamageFontEnabled=1, petCritDamageFontFace=1,
 	petCritDamageFontSize=1, petCritDamageUseScale=1,
 	petCritDamageAnim=1, petCritDamageFontOutline=1, petCritDamageFontScale=1,
+	petCritImpactFxHeader=1, petCritDamageImpactFx=1, petCritDamageImpactFxStyle=1,
+	petCritDamageImpactFxScale=1, petCritDamageImpactFxDur=1, petCritDamageImpactFxAlpha=1,
 	petCritDamageShockwaveIntensity=1, petCritDamageIgniteIntensity=1,
 	petCritDamageChromaticIntensity=1, petCritDamageStompIntensity=1,
 	petCritDamageScreenPunchIntensity=1, petCritDamageShatterIntensity=1,
@@ -6292,7 +6386,8 @@ local GENERAL_GROUP_KEYS = {
 	masterFont = {
 		fontFace=1, fontSize=1, fontOutline=1, fontAlpha=1,
 		headerCritFont=1, critFontFace=1, critFontSize=1, critUseScale=1,
-		critAnim=1, critFontOutline=1, critFontScale=1,
+		critAnim=1,
+		critFontOutline=1, critFontScale=1,
 		critShockwaveIntensity=1, critIgniteIntensity=1,
 		critChromaticIntensity=1, critStompIntensity=1,
 		critScreenPunchIntensity=1, critShatterIntensity=1,
@@ -6330,7 +6425,8 @@ local GENERAL_ORDER = {
 	headerQuickActions = 50, resetDefaults = 51, reloadUI = 52,
 	fontFace = 10, fontSize = 11, fontOutline = 12, fontAlpha = 13,
 	headerCritFont = 20, critFontFace = 21, critFontSize = 22, critUseScale = 23,
-	critAnim = 24, critFontOutline = 25, critFontScale = 26,
+	critAnim = 24,
+	critFontOutline = 25, critFontScale = 26,
 	critShockwaveIntensity = 30, critIgniteIntensity = 31,
 	critChromaticIntensity = 32, critStompIntensity = 33,
 	critScreenPunchIntensity = 34, critShatterIntensity = 35,
@@ -7303,6 +7399,22 @@ function ZSBT.BuildTab_Incoming()
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
+			incomingCritHealingSparkle = {
+				type  = "toggle",
+				name  = L["Crit Heal Sparkle"],
+				desc  = L["Adds a shimmering star sparkle around incoming critical heals."],
+				order = 15.04,
+				width = "full",
+				get   = function()
+					local ch = ZSBT.db.profile.incoming.critHealing
+					return not (ch and ch.critSparkle == false)
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.critSparkle = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
 			incomingCritHealingFontFace = {
 				type   = "select",
 				name   = L["Crit Font Face"],
@@ -8262,6 +8374,158 @@ function ZSBT.BuildTab_Outgoing()
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
+			critImpactFxHeader = {
+				type   = "header",
+				name   = L["Impact FX"],
+				order  = 8.4195,
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+			},
+			critImpactFx = {
+				type  = "toggle",
+				name  = L["Impact FX (Crack + Flash)"],
+				desc  = L["Outgoing crits pop a screen-crack or splatter decal and flash at the moment of impact."],
+				order = 8.41955,
+				width = "full",
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.outgoing.critDamage
+						and ZSBT.db.profile.outgoing.critDamage.impactFx == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.impactFx = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			critImpactFxStyle = {
+				type   = "select",
+				name   = L["Impact FX Style"],
+				desc   = L["Which decal appears at the moment of impact."],
+				order  = 8.4196,
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				get    = function()
+					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxStyle or "crack"
+				end,
+				set    = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+				end,
+			},
+			critImpactFxScale = {
+				type  = "range",
+				name  = L["Impact FX Scale"],
+				desc  = L["Size of the decal relative to the crit text."],
+				order = 8.41965, min = 0.5, max = 3.0, step = 0.05,
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxScale or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.impactFxScale = v
+				end,
+			},
+			critImpactFxDur = {
+				type  = "range",
+				name  = L["Impact FX Duration"],
+				desc  = L["How long the decal lingers before fading out."],
+				order = 8.41967, min = 0.3, max = 3.0, step = 0.1,
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxDur or 1.3
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.impactFxDur = v
+				end,
+			},
+			critImpactFxAlpha = {
+				type  = "range",
+				name  = L["Impact FX Opacity"],
+				desc  = L["Peak darkness of the decal."],
+				order = 8.41969, min = 0.1, max = 1.0, step = 0.05,
+				hidden = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					local cf = cd and cd.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxAlpha or 0.95
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.impactFxAlpha = v
+				end,
+			},
 			outgoingCritDamageShockwaveIntensity = {
 				type  = "range",
 				name  = L["Shockwave Intensity"],
@@ -8769,6 +9033,22 @@ function ZSBT.BuildTab_Outgoing()
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
 					ZSBT.db.profile.outgoing.critHealing.critFont = ZSBT.db.profile.outgoing.critHealing.critFont or {}
 					ZSBT.db.profile.outgoing.critHealing.critFont.enabled = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			outgoingCritHealingSparkle = {
+				type  = "toggle",
+				name  = L["Crit Heal Sparkle"],
+				desc  = L["Adds a shimmering star sparkle around outgoing critical heals."],
+				order = 15.04,
+				width = "full",
+				get   = function()
+					local ch = ZSBT.db.profile.outgoing.critHealing
+					return not (ch and ch.critSparkle == false)
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.critSparkle = v and true or false
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
@@ -9705,6 +9985,158 @@ function ZSBT.BuildTab_Pets()
 					ZSBT.db.profile.pets.critDamage.critFont = ZSBT.db.profile.pets.critDamage.critFont or {}
 					ZSBT.db.profile.pets.critDamage.critFont.anim = val
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			petCritImpactFxHeader = {
+				type   = "header",
+				name   = L["Impact FX"],
+				order  = 7.492,
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+			},
+			petCritDamageImpactFx = {
+				type  = "toggle",
+				name  = L["Impact FX (Crack + Flash)"],
+				desc  = L["Outgoing pet crits pop a screen-crack or splatter decal and flash at the moment of impact."],
+				order = 7.493,
+				width = "full",
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.pets.critDamage
+						and ZSBT.db.profile.pets.critDamage.impactFx == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.impactFx = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			petCritDamageImpactFxStyle = {
+				type   = "select",
+				name   = L["Impact FX Style"],
+				desc   = L["Which decal appears at the moment of impact."],
+				order  = 7.494,
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				get    = function()
+					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxStyle or "crack"
+				end,
+				set    = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+				end,
+			},
+			petCritDamageImpactFxScale = {
+				type  = "range",
+				name  = L["Impact FX Scale"],
+				desc  = L["Size of the decal relative to the crit text."],
+				order = 7.495, min = 0.5, max = 3.0, step = 0.05,
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxScale or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.impactFxScale = v
+				end,
+			},
+			petCritDamageImpactFxDur = {
+				type  = "range",
+				name  = L["Impact FX Duration"],
+				desc  = L["How long the decal lingers before fading out."],
+				order = 7.496, min = 0.3, max = 3.0, step = 0.1,
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxDur or 1.3
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.impactFxDur = v
+				end,
+			},
+			petCritDamageImpactFxAlpha = {
+				type  = "range",
+				name  = L["Impact FX Opacity"],
+				desc  = L["Peak darkness of the decal."],
+				order = 7.497, min = 0.1, max = 1.0, step = 0.05,
+				hidden = function()
+					local pc = ZSBT.db.profile.pets.critDamage
+					local cf = pc and pc.critFont
+					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+					if a == nil then
+						local gf = ZSBT.db.profile.general.critFont
+						a = gf and gf.anim
+					end
+					if a == "Glow" or a == nil then a = "Pow" end
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				get   = function()
+					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxAlpha or 0.95
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.impactFxAlpha = v
 				end,
 			},
 			petCritDamageFontOutline = {

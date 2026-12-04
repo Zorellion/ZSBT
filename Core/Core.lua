@@ -6333,7 +6333,19 @@ function Core:InitProgressTracking()
 				elseif isSafe then
 					if (t - Core._lastXPNotifAt) < PROGRESS_DEDUP_WINDOW then return end
 					Core._lastXPNotifAt = t
-					Core:EmitNotification("+" .. xp .. " XP", {r = 0.6, g = 0.4, b = 1.0}, "playerXP")
+					local xpConf = Core.GetNotificationPerTypeConfig and Core:GetNotificationPerTypeConfig("playerXP")
+					local xpMeta = { sparkle = not (type(xpConf) == "table" and xpConf.sparkle == false) }
+					if type(xpConf) == "table" then
+						if xpConf.sparkleUseEventColor == false and type(xpConf.sparkleColor) == "table" then
+							xpMeta.sparkleColor = xpConf.sparkleColor
+						end
+						if type(xpConf.sparkleStyle) == "string" and xpConf.sparkleStyle ~= "" then
+							xpMeta.sparkleStyle = xpConf.sparkleStyle
+						end
+						if type(xpConf.sparkleScale) == "number" then xpMeta.sparkleScale = xpConf.sparkleScale end
+						if type(xpConf.sparkleDuration) == "number" then xpMeta.sparkleDuration = xpConf.sparkleDuration end
+					end
+					Core:EmitNotification("+" .. xp .. " XP", {r = 0.6, g = 0.4, b = 1.0}, "playerXP", xpMeta)
 				end
 			end
         elseif event == "CHAT_MSG_COMBAT_HONOR_GAIN" then

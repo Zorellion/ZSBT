@@ -660,6 +660,446 @@ local function AE_ComputeAnchorPoint(anchorH, dirMult, forceLeft)
 	return v
 end
 
+-- Notification sparkle: meta.sparkle emits get a shimmer — a soft halo
+-- pulsing behind the text plus star motes orbiting and twinkling,
+-- additive-blended and tinted with the event's own color. Textures anchor
+-- to ev.fs so they track the text through every animation style; pooled
+-- per scroll area.
+local SPARKLE_DUR = 1.0
+local SPARKLE_TEX_RING = "Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Glow.tga"
+local SPARKLE_TEX_MOTE = "Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spark.tga"
+local SPARKLE_MOTES = 8
+
+local function AE_SparkleTexture(ev, file)
+	local parent = ev.parent
+	if not parent then return nil end
+	parent._sparkPool = parent._sparkPool or {}
+	local t = table.remove(parent._sparkPool)
+	if not t then
+		t = parent:CreateTexture(nil, "OVERLAY")
+		t.pool = parent._sparkPool
+	end
+	t:SetTexture(file)
+	t:SetBlendMode("ADD")
+	t:SetParent(parent)
+	t:SetDrawLayer("OVERLAY", 0)
+	t:SetAlpha(0)
+	t:Show()
+	return t
+end
+
+-- Front-lane sparkle textures can't beat the FontString on the same frame —
+-- fontstrings always draw above every texture layer of their own frame. A
+-- child frame renders above the parent entirely, so lane-front motes get
+-- reparented here to draw over the text.
+local function AE_SparkleOverlay(ev)
+	local parent = ev.parent
+	if not parent then return nil end
+	local ov = parent._sparkOverlay
+	if not ov then
+		ov = CreateFrame("Frame", nil, parent)
+		ov:SetAllPoints(parent)
+		local okL, lv = pcall(parent.GetFrameLevel, parent)
+		ov:SetFrameLevel((okL and type(lv) == "number") and lv + 5 or 50)
+		parent._sparkOverlay = ov
+	end
+	return ov
+end
+
+local function AE_ReleaseSparkle(ev)
+	local s = ev._sparkTex
+	if not s then return end
+	ev._sparkTex = nil
+	local function free(t)
+		if not t then return end
+		t:Hide()
+		if t.pool then t.pool[#t.pool + 1] = t end
+	end
+	free(s.ring)
+	for _, m in ipairs(s.motes) do free(m) end
+end
+
+-- Crit impact FX: a generated crack decal + a brief glow flash that pops at
+-- the "hit" moment of impact-class crit animations (Slam, ScreenPunch, Pow,
+-- Stomp, DropSlam). Anchored to ev.fs so it rides the text; pooled through
+-- the same texture pool as the sparkle.
+local CRACK_TEXES = {
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Crack.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Crack2.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Crack3.tga",
+}
+local BLOOD_TEXES = {
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat2.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat3.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat4.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat5.tga",
+	"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Splat6.tga",
+}
+local _AE_IMPACT_TINT = {
+	crack = { r = 0.00, g = 0.00, b = 0.00 },
+	blood = { r = 0.78, g = 0.04, b = 0.04 },
+}
+local _AE_IMPACT_STYLES = { Pow = true, Slam = true, ScreenPunch = true, Stomp = true, DropSlam = true }
+-- Impact points as scroll-progress fractions (the crit FX phase 't' is a
+-- progress value, not seconds): Slam lands at 0.14, Stomp drops at 0.16,
+-- ScreenPunch at 0.10. Pow is instant.
+local _AE_IMPACT_PROG = { Slam = 0.14, ScreenPunch = 0.10, Stomp = 0.16 }
+
+local function AE_StepCrack(ev)
+	local cr = ev._crackTex
+	if not cr then
+		if ZSBT_DBGCRACK and not ev._dbgCrackLogged then
+			ev._dbgCrackLogged = true
+			local cd = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.outgoing and ZSBT.db.profile.outgoing.critDamage
+			ZSBT.Addon:Print(string.format("[CRACKDBG] stream=%s impactFx=%s styleId=%s critFxId=%s fs=%s",
+				tostring(ev.meta and ev.meta.stream), tostring(cd and cd.impactFx),
+				tostring(ev.styleId), tostring(ev.critFxId), tostring(ev.fs ~= nil)))
+		end
+		if ev.meta and ev.meta.stream == "incoming" then return end
+		-- Pet crits have their own Impact FX config; everyone else on the
+		-- outgoing side shares the crit-damage bucket's settings.
+		local prof = ZSBT.db and ZSBT.db.profile
+		local cd = (ev.meta and ev.meta.kind == "pet")
+			and (prof and prof.pets and prof.pets.critDamage)
+			or (prof and prof.outgoing and prof.outgoing.critDamage)
+		if not (cd and cd.impactFx == true) then return end
+		if not (_AE_IMPACT_STYLES[ev.styleId] or _AE_IMPACT_STYLES[ev.critFxId]) then return end
+		local fs = ev.fs
+		if not fs then return end
+		local c = ev.baseColor or { r = 1, g = 1, b = 1 }
+		local style = (cd.impactFxStyle == "blood") and "blood" or "crack"
+		local texes = (style == "blood") and BLOOD_TEXES or CRACK_TEXES
+		local crack = AE_SparkleTexture(ev, texes[math.random(#texes)])
+		local flash = AE_SparkleTexture(ev, SPARKLE_TEX_RING)
+		if not crack or not flash then return end
+		crack:ClearAllPoints()
+		crack:SetPoint("CENTER", fs, "CENTER", 0, 0)
+		crack:SetRotation(math.random() * math.pi * 2)
+		-- Random mirror flips multiply the per-hit variety beyond rotation.
+		local flipX = math.random() < 0.5
+		local flipY = math.random() < 0.5
+		crack:SetTexCoord(flipX and 1 or 0, flipX and 0 or 1,
+			flipY and 1 or 0, flipY and 0 or 1)
+		crack:SetDrawLayer("OVERLAY", 7)
+		crack:SetBlendMode("BLEND")
+		flash:ClearAllPoints()
+		flash:SetPoint("CENTER", fs, "CENTER", 0, 0)
+		flash:SetRotation(0)
+		flash:SetDrawLayer("OVERLAY", 7)
+		local r, g, b = 1, 1, 1
+		if type(c) == "table" and type(c.r) == "number" then r, g, b = c.r, c.g, c.b end
+		-- Blood splatter gets satellite droplets scattered around the main
+		-- splat, each a random variant/flip/scale at a random scatter angle.
+		local sats
+		if style == "blood" then
+			sats = {}
+			local nSat = 3 + math.random(3)
+			for i = 1, nSat do
+				local st = AE_SparkleTexture(ev, texes[math.random(#texes)])
+				if st then
+					st:ClearAllPoints()
+					st:SetPoint("CENTER", fs, "CENTER", 0, 0)
+					st:SetRotation(math.random() * math.pi * 2)
+					local fx = math.random() < 0.5
+					local fy = math.random() < 0.5
+					st:SetTexCoord(fx and 1 or 0, fx and 0 or 1,
+						fy and 1 or 0, fy and 0 or 1)
+					st:SetDrawLayer("OVERLAY", 7)
+					st:SetBlendMode("BLEND")
+					sats[#sats + 1] = {
+						tex = st,
+						ang = math.random() * math.pi * 2,
+						rad = 0.35 + math.random() * 1.05,
+						s = 0.15 + math.random() * 0.45,
+						sa = 0.55 + math.random() * 0.45,
+					}
+				end
+			end
+			if #sats == 0 then sats = nil end
+		end
+		local progAt
+		if ev.styleId == "DropSlam" then
+			progAt = ev._zsbtSlamDropEnd or 0.13
+		else
+			progAt = _AE_IMPACT_PROG[ev.styleId] or _AE_IMPACT_PROG[ev.critFxId] or 0
+		end
+		local function clamp(v, lo, hi, def)
+			v = tonumber(v) or def
+			if v < lo then return lo end
+			if v > hi then return hi end
+			return v
+		end
+		local tint = _AE_IMPACT_TINT[style] or _AE_IMPACT_TINT.crack
+		cr = { crack = crack, flash = flash, r = r, g = g, b = b,
+			at = progAt, state = "armed", pool = true, style = style, sats = sats,
+			tintR = tint.r, tintG = tint.g, tintB = tint.b,
+			jitter = (style == "blood") and (0.8 + math.random() * 0.45) or 1,
+			scale = clamp(cd.impactFxScale, 0.5, 3.0, 1.0),
+			dur = clamp(cd.impactFxDur, 0.3, 3.0, 1.3),
+			alpha = clamp(cd.impactFxAlpha, 0.1, 1.0, 0.95) }
+		ev._crackTex = cr
+		if ZSBT_DBGCRACK then
+			ZSBT.Addon:Print(string.format("[CRACKDBG] created at=%.2f", cr.at))
+		end
+	end
+	if cr.state ~= "armed" and cr.state ~= "live" then return end
+	local el = ev.elapsedTime or ev.elapsed or 0
+	local prog = el
+	if ev.scrollTime and ev.scrollTime > 0 and ev.elapsedTime then
+		prog = ev.elapsedTime / ev.scrollTime
+	end
+	local fsA = 1
+	if ev.fs and ev.fs.GetAlpha then
+		local ok, a = pcall(ev.fs.GetAlpha, ev.fs)
+		if ok and type(a) == "number" then fsA = a end
+	end
+	if cr.state == "armed" then
+		if ZSBT_DBGCRACK and prog >= cr.at and not ev._dbgCrackLive then
+			ev._dbgCrackLive = true
+			ZSBT.Addon:Print(string.format("[CRACKDBG] live prog=%.3f el=%.3f fsA=%.2f", prog, el, fsA))
+		end
+		if prog < cr.at then return end
+		cr.state = "live"
+		cr.t0 = el
+		-- Pin the impact to the area at the text's current position: the
+		-- crack stays where the hit landed while the text carries on.
+		if ev.parent and type(ev._zsbtPlacedX) == "number" then
+			local pp = ev._zsbtPlacedPoint or "CENTER"
+			local px, py = ev._zsbtPlacedX, ev._zsbtPlacedY or 0
+			cr.crack:ClearAllPoints()
+			cr.crack:SetPoint("CENTER", ev.parent, pp, px, py)
+			cr.flash:ClearAllPoints()
+			cr.flash:SetPoint("CENTER", ev.parent, pp, px, py)
+			if cr.sats then
+				local base = (ev.effectiveFontSize or ev.fontSize or 18) * 3.0 * cr.scale
+				for _, s in ipairs(cr.sats) do
+					s.tex:ClearAllPoints()
+					s.tex:SetPoint("CENTER", ev.parent, pp,
+						px + math.cos(s.ang) * s.rad * base * 0.5,
+						py + math.sin(s.ang) * s.rad * base * 0.5)
+				end
+			end
+		end
+	end
+	local lt = el - (cr.t0 or el)
+	local size = (ev.effectiveFontSize or ev.fontSize or 18)
+	if lt < 0.22 then
+		local p = lt / 0.22
+		local fsz = size * (1.4 + p * 1.6)
+		cr.flash:SetSize(fsz, fsz)
+		cr.flash:SetVertexColor(cr.r, cr.g, cr.b)
+		cr.flash:SetAlpha((1 - p) * 0.85 * fsA)
+	else
+		cr.flash:SetAlpha(0)
+	end
+	-- Black crack decal: snaps in small and spreads outward on impact,
+	-- then lingers and fades. Additive can't darken, so this stays BLEND.
+	if lt < cr.dur then
+		local grow
+		if lt < 0.30 then
+			local p = lt / 0.30
+			grow = 0.30 + (1 - (1 - p) * (1 - p)) * 0.85
+		elseif lt < 0.42 then
+			grow = 1.15 - ((lt - 0.30) / 0.12) * 0.15
+		else
+			grow = 1.0 + (lt - 0.42) * 0.04
+		end
+		local fadeIn = math.min(1, lt / 0.05)
+		local holdEnd = cr.dur * 0.54
+		local fadeOut = (lt > holdEnd) and (1 - (lt - holdEnd) / (cr.dur - holdEnd)) or 1
+		local csz = size * 3.0 * grow * cr.scale * (cr.jitter or 1)
+		local a = fadeIn * math.max(0, fadeOut) * cr.alpha * fsA
+		cr.crack:SetSize(csz, csz)
+		cr.crack:SetVertexColor(cr.tintR, cr.tintG, cr.tintB)
+		cr.crack:SetAlpha(a)
+		if cr.sats then
+			for _, s in ipairs(cr.sats) do
+				local ssz = csz * s.s
+				s.tex:SetSize(ssz, ssz)
+				s.tex:SetVertexColor(cr.tintR, cr.tintG, cr.tintB)
+				s.tex:SetAlpha(a * s.sa)
+			end
+		end
+	else
+		cr.crack:SetAlpha(0)
+		if cr.sats then
+			for _, s in ipairs(cr.sats) do s.tex:SetAlpha(0) end
+		end
+		cr.state = "done"
+	end
+end
+
+local function AE_ReleaseCrack(ev)
+	local cr = ev._crackTex
+	if not cr then return end
+	ev._crackTex = nil
+	local function free(t)
+		if not t then return end
+		t:SetAlpha(0)
+		t:Hide()
+		if t.pool then t.pool[#t.pool + 1] = t end
+	end
+	free(cr.crack)
+	free(cr.flash)
+	if cr.sats then
+		for _, s in ipairs(cr.sats) do free(s.tex) end
+	end
+end
+
+local function AE_StepSparkle(ev)
+	local s = ev._sparkTex
+	if not s then
+		local c = (ev.meta and type(ev.meta.sparkleColor) == "table" and ev.meta.sparkleColor) or ev.baseColor
+		local r, g, b = 1, 1, 1
+		if type(c) == "table" and type(c.r) == "number" then
+			r, g, b = c.r, c.g, c.b
+		end
+		s = { r = r, g = g, b = b,
+			ring = AE_SparkleTexture(ev, SPARKLE_TEX_RING), motes = {}, angles = {},
+			weave = {}, tilt = {}, lane = {},
+			dir = {}, spd = {}, radM = {}, flat = {}, ph = {} }
+		for i = 1, SPARKLE_MOTES do
+			s.motes[i] = AE_SparkleTexture(ev, SPARKLE_TEX_MOTE)
+			-- Randomized orbit per mote: start angle, direction, speed,
+			-- radius, ellipse squash and twinkle phase all roll per event.
+			s.angles[i] = math.random() * math.pi * 2
+			s.dir[i] = (math.random() < 0.5) and -1 or 1
+			s.spd[i] = 0.35 + math.random() * 0.55
+			s.radM[i] = 0.85 + math.random() * 0.75
+			s.flat[i] = 0.45 + math.random() * 0.55
+			s.ph[i] = math.random() * math.pi * 2
+			-- Weave lanes vs the FontString (sublayer 0 on OVERLAY): "flip"
+			-- motes dive behind the text on the far half of their orbit and
+			-- emerge in front on the near half; the rest hold a fixed lane.
+			local roll = math.random()
+			s.weave[i] = (roll < 0.5) and "flip" or (roll < 0.75) and "front" or "back"
+			s.tilt[i] = math.random() * math.pi * 2
+			s.lane[i] = 0
+		end
+		ev._sparkTex = s
+	end
+	local meta = ev.meta
+	local cyc = (meta and tonumber(meta.sparkleDuration)) or SPARKLE_DUR
+	if cyc < 0.3 then cyc = 0.3 elseif cyc > 3 then cyc = 3 end
+	local scale = (meta and tonumber(meta.sparkleScale)) or 1
+	if scale < 0.25 then scale = 0.25 elseif scale > 3 then scale = 3 end
+	-- The fontstring's own alpha folds in edge fade + visibility gating.
+	local vis = (ev.fs and ev.fs.GetAlpha and ev.fs:GetAlpha()) or 1
+	if not (type(vis) == "number" and vis > 0) then vis = 0 end
+	local base = (ev.effectiveFontSize or ev.fontSize or 18) * scale
+	-- Continuous shimmer while the text is up: the ring pulses on a loop
+	-- (expand+fade each cycle), the motes orbit slowly and twinkle.
+	local t = (ev.elapsedTime ~= nil and ev.elapsedTime) or (ev.elapsed or 0)
+	local pr = (t % cyc) / cyc
+	local style = (meta and meta.sparkleStyle) or "shimmer"
+	-- Soft halo pulsing behind the text — expand + fade each cycle. In
+	-- fireworks mode it doubles as the burst flash: faster, brighter pop.
+	if s.ring and ev.fs then
+		s.ring:ClearAllPoints()
+		s.ring:SetPoint("CENTER", ev.fs, "CENTER", 0, 0)
+		if style == "fireworks" then
+			local w = base * (0.9 + 1.6 * (pr ^ 0.5))
+			s.ring:SetSize(w, w)
+			s.ring:SetVertexColor(s.r, s.g, s.b, 1)
+			s.ring:SetAlpha(0.35 * (1 - pr) * (1 - pr) * vis)
+		else
+			local w = base * (1.3 + 1.8 * (pr ^ 0.5))
+			s.ring:SetSize(w, w)
+			s.ring:SetVertexColor(s.r, s.g, s.b, 1)
+			s.ring:SetAlpha(0.22 * (1 - pr) * vis)
+		end
+	end
+	if style == "halo" then
+		for _, m in ipairs(s.motes) do if m then m:SetAlpha(0) end end
+	elseif style == "fireworks" then
+		-- One burst per cycle: motes launch from the text center, ease
+		-- outward, droop, and die — directions re-roll every cycle.
+		local cycN = math.floor(t / cyc)
+		for i, m in ipairs(s.motes) do
+			if m and ev.fs then
+				local h1 = math.sin((cycN + 1) * 12.9898 + i * 78.233) * 43758.5453
+				h1 = h1 - math.floor(h1)
+				local h2 = math.sin((cycN + 7) * 5.3987 + i * 31.17) * 24634.6345
+				h2 = h2 - math.floor(h2)
+				local a = h1 * math.pi * 2
+				local e = 1 - (1 - pr) ^ 3
+				local d = base * (1.1 + 1.3 * h2) * e
+				m:ClearAllPoints()
+				m:SetPoint("CENTER", ev.fs, "CENTER",
+					math.cos(a) * d, math.sin(a) * d - (pr * pr * base * 0.5))
+				local w = base * (0.5 - 0.2 * pr)
+				m:SetSize(w, w)
+				m:SetVertexColor(s.r, s.g, s.b, 1)
+				local h3 = math.sin((cycN + 3) * 27.13 + i * 11.7) * 12543.2
+				h3 = h3 - math.floor(h3)
+				local want = (h3 < 0.45) and -1 or 1
+				if want ~= s.lane[i] then
+					if want > 0 then
+						local ov = AE_SparkleOverlay(ev)
+						if ov then m:SetParent(ov) end
+						m:SetDrawLayer("OVERLAY", 0)
+						m:SetBlendMode("BLEND")
+					elseif ev.parent then
+						m:SetParent(ev.parent)
+						m:SetDrawLayer("ARTWORK", 0)
+						m:SetBlendMode("ADD")
+					end
+					s.lane[i] = want
+				end
+				m:SetAlpha((1 - pr) * (want < 0 and 0.7 or 1) * vis)
+			end
+		end
+	else
+		-- Star motes: slow orbit, drifting radius, independent size+alpha
+		-- twinkle — the shine comes from the star texture itself.
+		for i, m in ipairs(s.motes) do
+			if m and ev.fs then
+				local a = s.angles[i] + t * s.spd[i] * s.dir[i]
+				local d = base * s.radM[i] * (0.85 + 0.25 * math.sin(t * 1.5 + s.ph[i]))
+				m:ClearAllPoints()
+				m:SetPoint("CENTER", ev.fs, "CENTER",
+					math.cos(a) * d, math.sin(a) * d * s.flat[i])
+				local tw = math.sin(t * 5 + s.ph[i])
+				-- Orbit-linked weave: sin(a + tilt) > 0 is the "far" half of
+				-- the mote's tilted ring — the star dips behind the text
+				-- there. Behind-lane motes dim slightly for depth; front
+				-- motes draw slightly larger so they read over the glyphs.
+				local want = 1
+				local wmode = s.weave[i]
+				if wmode == "back" then want = -1
+				elseif wmode == "flip" then
+					want = (math.sin(a + s.tilt[i]) > 0) and -1 or 1
+				end
+				if want ~= s.lane[i] then
+					-- Front-lane motes reparent to the overlay child frame —
+					-- the only way to draw a texture over a FontString.
+					if want > 0 then
+						local ov = AE_SparkleOverlay(ev)
+						if ov then m:SetParent(ov) end
+						m:SetDrawLayer("OVERLAY", 0)
+						m:SetBlendMode("BLEND")
+					elseif ev.parent then
+						m:SetParent(ev.parent)
+						m:SetDrawLayer("ARTWORK", 0)
+						m:SetBlendMode("ADD")
+					end
+					s.lane[i] = want
+				end
+				local w = base * (0.45 + 0.18 * tw) * (want > 0 and 1.2 or 1)
+				m:SetSize(w, w)
+				m:SetVertexColor(s.r, s.g, s.b, 1)
+				-- Front lane must cover the glyph or the BLEND texture picks
+				-- up the text color underneath — keep it near-opaque so it
+				-- shows the same sparkle tint as the behind-lane glow.
+				local aBase = (want > 0) and (0.75 + 0.25 * math.max(0, tw))
+					or (0.35 + 0.65 * math.max(0, tw)) * 0.7
+				m:SetAlpha(aBase * vis)
+			end
+		end
+	end
+end
+
 local function AE_RecycleEvent(ev)
 	if not ev then return end
 	if ev._zsbtChromOrigTextColor and ev.fs and ev.fs.SetTextColor then
@@ -698,6 +1138,8 @@ local function AE_RecycleEvent(ev)
 		ev._zsbtFlipCX = nil
 		ev._zsbtFlipTotalW = nil
 	end
+	AE_ReleaseSparkle(ev)
+	AE_ReleaseCrack(ev)
 	RecycleFontString(ev.fs)
 	RecycleIconFS(ev.iconFS)
 	if ev.iconTex then
@@ -1060,6 +1502,8 @@ local function AE_UpdateEvent(ev, dt)
 		end
 		if ev.iconFS then ev.iconFS:SetAlpha(0) end
 		if ev.iconTex then ev.iconTex:SetAlpha(0) end
+		AE_ReleaseSparkle(ev)
+	AE_ReleaseCrack(ev)
 		return false
 	end
 
@@ -1707,7 +2151,16 @@ local function AE_UpdateEvent(ev, dt)
 
 	elseif styleId == "Waterfall" then
 		local eased = progress * (2.0 - progress)
-		yOff2 = (ev.areaH * 0.95) * eased * ev.dirMult
+		-- Reference-style positive offset (height above the bottom edge):
+		-- Up climbs 0→95%, Down descends 100%→5%. The TOP-anchor conversion
+		-- in placement applies the actual downward sign — baking dirMult in
+		-- here double-flips it and spawns the text below the frame.
+		local wsh = ev.scrollHeight or ev.areaH
+		if ev.dirMult > 0 then
+			yOff2 = wsh * 0.95 * eased
+		else
+			yOff2 = wsh * (1.0 - 0.95 * eased)
+		end
 
 		local amp = ev.areaW * 0.06
 		local w1 = 2.8
@@ -1884,6 +2337,12 @@ local function AE_UpdateEvent(ev, dt)
 		ev.fs:SetPoint(point, ev.parent, point, xOff2, yPlaced)
 		placedY = yPlaced
 	end
+	-- Stash the frame-space position for the impact-crack freeze: secret
+	-- geometry reads (GetCenter) can't be used under taint, but these are
+	-- the same safe offsets the text was just placed with.
+	ev._zsbtPlacedPoint = placedPoint
+	ev._zsbtPlacedX = placedX
+	ev._zsbtPlacedY = placedY
 	-- Edge fade (keep your existing edge behavior)
 	-- reference Straight/Parabola doesn't apply extra post-fade; it can cause visible jitter.
 	if styleId ~= "Straight" and styleId ~= "Parabola" and styleId ~= "Pow" and styleId ~= "Slam" then
@@ -1956,6 +2415,14 @@ local function AE_UpdateEvent(ev, dt)
 				end
 			end
 		end
+	end
+
+	if ev.meta and ev.meta.sparkle == true then
+		AE_StepSparkle(ev)
+	end
+
+	if ev.meta and ev.meta.isCrit == true then
+		AE_StepCrack(ev)
 	end
 
 	return false

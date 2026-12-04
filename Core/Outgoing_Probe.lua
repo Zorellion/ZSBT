@@ -1067,6 +1067,12 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 		if forceInline and evt.isCrit then
 			meta.critAnim = "Area"
 		end
+		if kind == "heal" and evt.isCrit == true then
+			local ch = profOut and profOut.critHealing
+			if not ch or ch.critSparkle ~= false then
+				meta.sparkle = true
+			end
+		end
 
         -- Dungeon-safe visual filtering for heals
         if rawPipeValue ~= nil and not ZSBT.IsSafeNumber(rawPipeValue) then

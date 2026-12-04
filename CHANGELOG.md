@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.1.9
+
+### Added
+- **Impact FX for outgoing crits** — a screen-crack or blood-splatter decal + glow flash that pops at the crit's impact moment and stays planted where the text struck while the text carries on. New "Impact FX" section under Crits → Outgoing Crit Damage (toggle, Style: Screen Crack / Blood Splatter, Scale / Duration / Opacity sliders), visible only when the resolved crit animation is an impact class (Pow, Slam, ScreenPunch, Stomp, DropSlam). Decals are generated textures randomized per hit (variant, rotation, mirror flips, size jitter); Blood Splatter additionally scatters 3–6 satellite droplets with independent variant/position/scale/alpha rolls.
+- **Impact FX for outgoing pet crits** — the same section under Crits → Outgoing Pet Crits, fully independent (`pets.critDamage.*`): pet crits previously inherited the outgoing-damage Impact FX settings unconditionally.
+- **Crit Heal Sparkle for outgoing heals** — Outgoing Crit Heals gains the shimmering star sparkle toggle incoming crit heals already had (`outgoing.critHealing.critSparkle`, default on).
+- **Sparkle weave** — sparkle motes now weave through the text instead of orbiting flat in one layer: each mote rolls a lane (in front, behind, or orbit-linked flip between them). FontStrings render above every texture on their own frame, so front-lane motes reparent to a per-area overlay child frame — the only path over the text. Front stars draw BLEND at near-opaque alpha so they keep the sparkle tint over glyphs; behind stars stay ADD in the gaps and dim for depth. Orbits are fully randomized per event — direction, speed, radius, ellipse tilt, twinkle phase — and Fireworks bursts re-roll a lane per cycle.
+
+### Fixed
+- **Incoming crit heals ignored the crit animation pick** — `Incoming_Probe` hardcoded `meta.critAnim = "Area"` on every heal crit, so `Display_Decide`'s resolution never reached the bucket's anim select and heals always rode the scroll area's own animation. The bucket anim (global crit font as fallback) now applies, and an explicit pick survives Force Crits Inline via `critAnimExplicit`.
+- **Waterfall with Direction = Down spawned below the scroll area** — the style baked `dirMult` into its vertical offset and the TOP-anchor placement conversion flipped the direction a second time, spawning text a full area-height out of frame. Waterfall now emits the shared reference-style offset (Up climbs 0→95%, Down descends 100%→5%) and lets placement apply the sign like every other style.
+
 ## 4.1.8
 
 ### Fixed

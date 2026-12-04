@@ -735,10 +735,19 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
     end
 
     if kind == "heal" and meta.isCrit == true then
-        meta.critAnim = "Area"
+        -- Heal crits ride the scroll flow by default — but an explicit anim
+        -- pick in the Incoming Crit Heals bucket must win over "Area".
+        local ch = incomingProf and incomingProf.critHealing
+        local cf = ch and ch.critFont
+        local anim = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
+        meta.critAnim = anim or "Area"
+        meta.critAnimExplicit = (anim ~= nil)
         meta.critScale = 1.2
+        if not ch or ch.critSparkle ~= false then
+            meta.sparkle = true
+        end
     end
-    if forceInline and meta.isCrit == true then
+    if forceInline and meta.isCrit == true and meta.critAnimExplicit ~= true then
         meta.critAnim = "Area"
     end
 
