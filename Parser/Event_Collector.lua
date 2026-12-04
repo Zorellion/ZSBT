@@ -3470,6 +3470,10 @@ local function enqueuePendingCast(self, spellId, spellName, tNow)
 	-- (pending-cast wants, exclusion lists, signature links). Coerce
 	-- at the boundary so the whole pool is number-keyed.
 	spellId = tonumber(spellId) or spellId
+	-- Callers pass _lastPlayerSpellAt, which is nil until the first
+	-- non-excluded cast stamps it — a nil at poisons _pendingCasts and
+	-- _sigCasts (sigExpire then errors on the arithmetic every pulse).
+	if type(tNow) ~= "number" then tNow = now() end
 	self._pendingCastNextToken = (self._pendingCastNextToken or 0) + 1
 	local helpful = nil
 	if IsHelpfulSpell then
@@ -3682,11 +3686,18 @@ end
 local function sigExpire(self, tNow)
 	local l = self._sigCasts
 	for i = #l, 1, -1 do
-		if (tNow - l[i].at) > SIG_WINDOW then table.remove(l, i) end
+		-- Malformed entries (at=nil from a pre-stamp enqueue) would error
+		-- on the arithmetic before remove ran — poisoned the list forever.
+		-- Cull anything unreadable alongside the expired.
+		local at = l[i].at
+		if type(at) ~= "number" or (tNow - at) > SIG_WINDOW then
+			table.remove(l, i)
+		end
 	end
 end
 
 sigSeed = function(self, spellId, tNow)
+	if type(tNow) ~= "number" then tNow = now() end
 	local l = self._sigCasts
 	l[#l + 1] = { sid = spellId, at = tNow }
 	if #l > SIG_MAX then table.remove(l, 1) end

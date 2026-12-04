@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.8
+
+### Fixed
+- **Pulse stall: `attempt to perform arithmetic on field 'at' (a nil value)`** — `enqueuePendingCast` takes `_lastPlayerSpellAt` as its timestamp, which is nil until the first non-excluded cast stamps it; an excluded cast that still passed the damage gates before any stamp (common at keystone start / instance entry) inserted `{at=nil}` into `_sigCasts`, and `sigExpire` then errored on `tNow - nil` every pulse — the error fired before `table.remove`, so the poisoned entry could never expire and the whole bucket flush died repeatedly. `enqueuePendingCast` and `sigSeed` now coerce a missing timestamp to `now()`, and `sigExpire` culls malformed entries alongside expired ones so a poisoned list self-heals.
+
 ## 4.1.7
 
 ### Fixed
