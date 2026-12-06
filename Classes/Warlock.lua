@@ -85,6 +85,12 @@ mod.castBudget = {
 	[442804] = 2,    -- Curse of the Satyr
 }
 
+-- Cast->hit correlation age for projectile-travel spells (name-keyed —
+-- resolves every rank/variant through CleanSpellName). Shadow Bolt's
+-- flight can outlive the generic 1.25s window at range; without the
+-- extension its landings lose their name to generic claims.
+mod.travelTimeNames = { ["Shadow Bolt"] = 2.5 }
+
 -- Provable damage schools (masks observed on player/pet/guardian-owned
 -- lines): 1 pet melee, 4 fire (imp/destro), 8 nature (Bile Spit,
 -- trinkets), 32 shadow, 36 shadowflame, 40 shadow|nature (Blighted Maw),

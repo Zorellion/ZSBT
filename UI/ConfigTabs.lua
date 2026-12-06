@@ -2996,8 +2996,8 @@ critInlineHeader = {
 						and ZSBT.ClassDB.SupportsToggle("namePetMelee"))
 				end,
 				get    = function()
-					local cm = ZSBT.db.profile.classModule
-					return cm ~= nil and cm.namePetMelee == true
+					return ZSBT.ClassDB and ZSBT.ClassDB.ToggleEffective
+						and ZSBT.ClassDB.ToggleEffective("namePetMelee") == true
 				end,
 				set    = function(_, val)
 					ZSBT.db.profile.classModule = ZSBT.db.profile.classModule or {}

@@ -1574,6 +1574,43 @@ local function unnamedHealsAllowed()
 		and ZSBT.ClassDB.ActiveModule())
 end
 
+-- A UC heal's claimed line proves a heal of OURS happened — but the
+-- name it wears comes from the cast window, and a cast that cannot
+-- produce a heal must never name one. Raid UC heals fire on every
+-- friendly token constantly; without this gate a Demonbolt in flight
+-- makes a foreign heal's line emit as "Demonbolt healed <raidmember>".
+-- otherOnly additionally requires the cast to heal SOMEONE ELSE —
+-- the matcher only runs on non-"player" tokens, so every name here is
+-- other-targeted and self-heal riders (Ruination, Death Strike) fail.
+-- Forever is exempt: its self-heals arrive on non-player tokens and
+-- must claim or they never render. Verdict: module spellFacts
+-- override, a module-declared hot, then the spellbook's tooltip
+-- parse. nil (cast not in the book — items, quest spells) stays
+-- permissive, same as DeclaredSchoolFits.
+local function castCanHeal(spellId, otherOnly)
+	local cdb = ZSBT.ClassDB
+	if cdb then
+		local fo = cdb.SpellFactOverride and cdb.SpellFactOverride(spellId)
+		if fo then
+			if fo.heals == false then return false end
+			if otherOnly and fo.healsOther ~= nil then
+				return fo.healsOther == true
+			end
+			if not otherOnly and fo.heals ~= nil then
+				return fo.heals == true
+			end
+		end
+		if cdb.HotEntry and cdb.HotEntry(spellId) ~= nil then return true end
+	end
+	local sb = ZSBT.Spellbook
+	local rec = sb and sb.Entry and sb:Entry(spellId)
+	if rec ~= nil then
+		if otherOnly then return rec.healsOther == true end
+		return rec.heals == true
+	end
+	return nil
+end
+
 -- Outgoing heal attribution (UNIT_COMBAT HEAL on a healed unit's token —
 -- partyN/raidN/focus/targettarget/target — carries no source unit).
 -- Ownership proof is a filtered combat-log line: the ZBattleText filter
@@ -1762,6 +1799,9 @@ local function matchOutgoingHotTick(self, unit, t)
 					dsid = self._lastPlayerSpellId
 				end
 			end
+			local otherOnly = not (ZSBT.ClassDB and ZSBT.ClassDB.IsForever
+				and ZSBT.ClassDB.IsForever())
+			if dsid ~= 0 and castCanHeal(dsid, otherOnly) == false then dsid = 0 end
 			if dsid ~= 0 and not claimNameEnabledOk(dsid) then dsid = 0 end
 			if dsid == 0 and not unnamedHealsAllowed() then
 				-- Suppressed, not emitted: do not poison the dedup map or
@@ -3221,6 +3261,13 @@ local function familyRecordInFlight(self, spellId, dt)
 		local lo, hi = wandFlightWindow(self)
 		return dt >= lo and dt <= hi
 	end
+	if ZSBT.ClassDB and ZSBT.ClassDB.CastTravelMaxAge
+		and type(ZSBT.ClassDB.CastTravelMaxAge(spellId)) == "number" then
+		-- Declared travel outranks learned-family timing: variable-range
+		-- flight (0.2s point-blank .. 1.5s at range) can't fit one EMA —
+		-- the per-record cap already bounds dt to the declared window.
+		return true
+	end
 	local fb = self._flightBySid
 	local rec = fb and fb[spellId]
 	if type(rec) ~= "table" or (rec.n or 0) < 3 then
@@ -3971,6 +4018,17 @@ consumeBestPendingCast = function(self, tNow, wantSpellId, maxWindowSec, doConsu
 						if type(frec) == "table" and (frec.n or 0) >= 3
 							and type(frec.ema) == "number" then
 							cap = math.max(window, frec.ema + 0.45)
+						end
+						-- Declared travel (module travelTime/travelTimeNames):
+						-- a bolt at range lands past the generic window —
+						-- verified Forever: Shadow Bolt flights to ~1.5s.
+						-- The record still lives in the pool; only its cap
+						-- was too tight, so its wound fell to the dot
+						-- picker and wore the freshest dot's name.
+						local tma = ZSBT.ClassDB and ZSBT.ClassDB.CastTravelMaxAge
+							and ZSBT.ClassDB.CastTravelMaxAge(c.spellId)
+						if type(tma) == "number" then
+							cap = math.max(cap, tma)
 						end
 						-- A next-swing record must outlive the press
 						-- frame: its real hit lands on the swing, up
@@ -8217,8 +8275,10 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					if type(lastAt) == "number" and type(lastId) == "number" then
 						local age = t - lastAt
 						local maxAge = castWindow
-						if lastId == 686 then
-							maxAge = math.max(maxAge, 2.50)
+						local travelMax = ZSBT.ClassDB and ZSBT.ClassDB.CastTravelMaxAge
+							and ZSBT.ClassDB.CastTravelMaxAge(lastId) or nil
+						if type(travelMax) == "number" then
+							maxAge = math.max(maxAge, travelMax)
 						elseif not isPhysical then
 							maxAge = math.max(maxAge, 1.25)
 						end
@@ -8260,8 +8320,10 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						local lastId = self._lastPlayerSpellId
 						if type(lastId) == "number" then
 							local maxAge = 1.25
-							if lastId == 686 then
-								maxAge = 2.50
+							local travelMax = ZSBT.ClassDB and ZSBT.ClassDB.CastTravelMaxAge
+								and ZSBT.ClassDB.CastTravelMaxAge(lastId) or nil
+							if type(travelMax) == "number" and travelMax > maxAge then
+								maxAge = travelMax
 							end
 							if age >= 0 and age <= maxAge and self:_castSchoolOk(lastId, school)
 								and blockedDotCastId ~= lastId

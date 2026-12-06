@@ -161,6 +161,31 @@ local function isChanneledTip(spellId)
 	return false
 end
 
+-- Ally-targeted heal phrasing for ParseDesc's healsOther flag. The
+-- broad `heals` flag accepts self-heal verbs ("heals you") because the
+-- cast DOES produce a heal; other-targeting needs an ally destination
+-- — a self-heal can never honestly land on another unit's UC token.
+local HEALS_OTHER_PATTERNS = {
+	"heals a friendly", "heal a friendly", "healing a friendly",
+	"heals the friendly", "heal the friendly", "healing the friendly",
+	"heals an ally", "heal an ally", "healing an ally",
+	"heals one ally", "heals several", "heal several",
+	"heals allies", "heal allies", "healing allies",
+	"heals an injured", "heal an injured",
+	"heals injured", "heal injured",
+	"heals nearby", "heal nearby", "healing nearby",
+	"heals the target", "heal the target", "healing the target",
+	"heals a target", "heal a target", "healing a target",
+	"heals a wounded", "heal a wounded",
+	"heals up to", "heal up to",
+	"heals party", "heal party", "healing party",
+	"heals raid", "heal raid",
+	"heals group", "heal group",
+	"restores health to a", "restore health to a",
+	"restores health to the", "restore health to the",
+	"restores health to all", "restore health to all",
+}
+
 function Spellbook.ParseDesc(desc, spellId)
 	if type(desc) ~= "string" then return nil end
 	if ZSBT.IsSafeString and not ZSBT.IsSafeString(desc) then return nil end
@@ -319,6 +344,10 @@ function Spellbook.ParseDesc(desc, spellId)
 	local heals = (d:find("heals") ~= nil
 		or d:find("restores") ~= nil
 		or d:find("heal a friendly") ~= nil) or nil
+	local healsOther
+	for _, pat in ipairs(HEALS_OTHER_PATTERNS) do
+		if d:find(pat, 1, true) then healsOther = true break end
+	end
 	return {
 		role = role,
 		duration = duration,
@@ -329,6 +358,7 @@ function Spellbook.ParseDesc(desc, spellId)
 		masks = maskList,
 		harms = harms,
 		heals = heals,
+		healsOther = healsOther,
 	}
 end
 
@@ -656,6 +686,7 @@ function Spellbook:Scan()
 				rec.masks = parsed.masks
 				rec.harms = parsed.harms
 				rec.heals = parsed.heals
+				rec.healsOther = parsed.healsOther
 			end
 		end
 		entries[e.sid] = rec
@@ -772,6 +803,7 @@ function Spellbook:Scan()
 							rec.masks = parsed.masks
 							rec.harms = parsed.harms
 							rec.heals = parsed.heals
+							rec.healsOther = parsed.healsOther
 						end
 					end
 					entries[effSid] = rec

@@ -31,19 +31,24 @@ mod.bookScopedKnowledge = true
 -- Durations/intervals verified against the Forever beta client records
 -- (thewowdb.com, build 1.60.1.70532). duration is the max-rank value —
 -- lower ranks expire earlier, so the declared bound never fires early.
+-- priority is the disambiguation picker's last resort: when evidence
+-- ties between surviving candidates the highest UNIQUE priority claims
+-- instead of forfeiting to a bare generic number. Ordered by expected
+-- tick share — the fastest ticker owns the most ambiguous wounds
+-- (BoA 2s > the 3s pack > BoD 60s). Equal priorities still abstain.
 mod.dots = {
 	-- Corruption is rank-varying on Forever (r1 12s … r7 18s).
-	{ names = { "Corruption" },          school = 32, interval = 3, duration = 18 },
+	{ names = { "Corruption" },          school = 32, interval = 3, duration = 18, priority = 30 },
 	-- Forever uses the Cataclysm curse names (verified from the live
 	-- spellbook dump): lead with them so the knowledge pane shows the
 	-- names this client actually uses; classic names stay as match aliases.
-	{ names = { "Bane of Agony", "Curse of Agony" }, school = 32, interval = 2, duration = 24 },
-	{ names = { "Bane of Doom", "Curse of Doom" },   school = 32, interval = 60, duration = 60 },
+	{ names = { "Bane of Agony", "Curse of Agony" }, school = 32, interval = 2, duration = 24, priority = 40 },
+	{ names = { "Bane of Doom", "Curse of Doom" },   school = 32, interval = 60, duration = 60, priority = 5 },
 	-- drains: the tick damages the target AND heals the caster — a heal
 	-- line co-timed with the wound is the client's own proof this entry
 	-- fired (splits it from Corruption, which shares school+interval).
-	{ names = { "Siphon Life" },         school = 32, interval = 3, drains = true, duration = 30 },
-	{ names = { "Immolate" },            school = 4,  interval = 3, duration = 15 },
+	{ names = { "Siphon Life" },         school = 32, interval = 3, drains = true, duration = 30, priority = 10 },
+	{ names = { "Immolate" },            school = 4,  interval = 3, duration = 15, priority = 20 },
 	-- Verified ABSENT on Forever (warlock changes list: 204 changed,
 	-- 9 new, none of these): Unstable Affliction, Seed of Corruption.
 	-- Haunt (403501) exists but is NOT periodic on Forever — a direct
@@ -97,6 +102,12 @@ mod.rangedIds = { 5019 }
 mod.castBudgetNames = {
 	["Seed of Corruption"] = 8,
 }
+
+-- Cast->hit correlation age for projectile-travel spells (name-keyed —
+-- rank sids resolve through CleanSpellName). Shadow Bolt's flight can
+-- outlive the generic 1.25s window at range; without the extension its
+-- landings lose their name to generic claims.
+mod.travelTimeNames = { ["Shadow Bolt"] = 2.5 }
 
 -- Self-inflicted damage: wounds the spell deals to the CASTER. These
 -- route to the incoming scroll (named while enabled on the Class page).
@@ -205,6 +216,20 @@ function mod.petPhysicalHit(school, helpers)
 		and school == 1
 end
 
+-- Name physical pet hits "Auto Attack" (6603) when the user opts in —
+-- the hit still must claim a MY_PET line downstream (or the Forever
+-- noline rescue), so the name can only land on class-proven pet damage.
+-- The "melee" evidence upgrade also makes that rescue unconditional:
+-- guess-evidence needs a live pet on a verifiable, uncontested target.
+-- Class-page toggle, default ON for era warlock (toggleDefaults below):
+-- the noline rescue emits these hits regardless, so naming them is a
+-- strict improvement; an explicit profile value always wins.
+function mod.resolvePetMelee(self, helpers)
+	if ZSBT.ClassDB and ZSBT.ClassDB.ToggleEffective
+		and ZSBT.ClassDB.ToggleEffective("namePetMelee") then return 6603 end
+	return nil
+end
+
 -- No guardian tables: era Summon Infernal / Ritual of Doom produce
 -- ENSLAVED demons, which arrive as real pet units — their casts record
 -- and claim through _petCasts like any other minion. If a Forever log
@@ -227,6 +252,13 @@ function mod.onCast(self, spellId, spellName, t)
 end
 
 mod.toggles = {
+	namePetMelee = true,
+}
+
+-- Toggle defaults applied when the profile never set the key. Era warlock
+-- pet melee renders via the noline rescue either way — default the naming
+-- on so a bare profile still gets "Auto Attack" labels.
+mod.toggleDefaults = {
 	namePetMelee = true,
 }
 

@@ -1493,6 +1493,41 @@ function ClassDB.CastBudget(spellId)
 	return nil
 end
 
+-- Max cast->hit correlation age for a spell with real projectile travel
+-- (Shadow Bolt at range): the wound can land well past the generic
+-- ~1.25s window. Sid-keyed mod.travelTime for retail ids, name-keyed
+-- mod.travelTimeNames (rank-stripped) for era — same convention as
+-- castBudgetNames. nil = no extension.
+function ClassDB.CastTravelMaxAge(spellId)
+	local mod = ClassDB.ActiveModule()
+	if not mod then return nil end
+	local sn = ZSBT.CleanSpellName and ZSBT.CleanSpellName(spellId) or nil
+	if type(sn) == "string" and sn ~= "" then
+		if sn:find("(", 1, true) then
+			sn = (sn:gsub("%s*%(%s*[Rr]ank%s+%d+%s*%)%s*$", ""))
+		end
+	else
+		sn = nil
+	end
+	if type(mod.travelTime) == "table" then
+		local v = mod.travelTime[spellId]
+		if v ~= nil then
+			if sn and not ClassDB.NameEnabled(sn) then return nil end
+			if sn then v = ClassDB.NameField(sn, "travelTime", v) end
+			if type(v) == "number" and v > 0 then return v end
+		end
+	end
+	if type(mod.travelTimeNames) == "table" and sn then
+		local v = mod.travelTimeNames[sn]
+		if v ~= nil then
+			if not ClassDB.NameEnabled(sn) then return nil end
+			v = ClassDB.NameField(sn, "travelTime", v)
+			if type(v) == "number" and v > 0 then return v end
+		end
+	end
+	return nil
+end
+
 -- Returns false when the module vetoes this dot attribution (e.g. warlock
 -- Imp fire hits are pet damage, never DoT ticks). nil/true = allowed.
 function ClassDB.DotGuard(entry, school)
@@ -1538,6 +1573,18 @@ end
 function ClassDB.SupportsToggle(key)
 	local mod = ClassDB.ActiveModule()
 	return mod ~= nil and mod.toggles ~= nil and mod.toggles[key] == true
+end
+
+-- Effective state of a class-page toggle: an explicit profile value wins;
+-- otherwise the module's toggleDefaults declaration applies (undeclared =
+-- off, matching historical behavior).
+function ClassDB.ToggleEffective(key)
+	local prof = ZSBT.db and ZSBT.db.profile
+	local cm = prof and prof.classModule
+	if cm and cm[key] ~= nil then return cm[key] == true end
+	local mod = ClassDB.ActiveModule()
+	local d = mod and mod.toggleDefaults
+	return type(d) == "table" and d[key] == true
 end
 
 -- One-time load confirmation: prints the resolved class tag and whether a

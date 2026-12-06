@@ -1,5 +1,14 @@
 # Changelog
 
+## 4.1.10
+
+### Fixed
+- **Foreign heals naming themselves after your last cast** — an unattributed heal event on another unit could claim one of your self-heal combat lines and emit "Demonbolt healed <raidmate>" because the `dsid` fallback named the heal after `lastPlayerSpellId` unconditionally. A new `castCanHeal` verdict gates the fallback: module `spellFacts`, declared HoT entries, then the tooltip-parsed `heals` flag (undecidable casts stay permissive). On Retail the gate is tightened further — the matcher only sees non-player tokens, so a cast must parse `healsOther` (ally-targeted phrasing like "heals a friendly/an ally", distinct from "heals you") to name a heal on another unit; self-heal riders (Ruination, Death Strike) can no longer lend their name to someone else's heal.
+- **Long-flight casts misnamed by the DoT picker (verified on Forever)** — a Shadow Bolt at range lands ~1.5–2.3s after cast, past the pending-cast claim window, so its wound fell to the periodic disambiguation picker and wore the freshest DoT's name ("Bane of Agony"). New `ClassDB.CastTravelMaxAge` (module `travelTime` by sid, `travelTimeNames` by name so era ranks share one row) extends the claim cap per record, and `familyRecordInFlight` defers to declared travel over learned-family timing (variable-range flight can't fit one EMA). Shadow Bolt is declared 2.5s on both Warlock modules.
+- **Era warlock pet melee never named** — the module advertised the `namePetMelee` toggle but shipped no `resolvePetMelee` resolver, so Voidwalker/Succubus/Felhunter/Imp physical hits emitted unnamed forever. The resolver is in (pet-agnostic — any demon's melee proves to 6603), and a new `mod.toggleDefaults` mechanism (`ClassDB.ToggleEffective`) lets a module declare a class-page toggle default-on; era Warlock uses it since the noline rescue emits these hits regardless — naming is a strict improvement. Explicit profile values always win; all other modules unchanged.
+- **Secret-alpha crash in the sparkle engine** (`attempt to compare local 'vis'`) — aura-visibility folding stores the fontstring alpha through the secret-aware curve API, so `GetAlpha()` can return a secret number; the sparkle step compared it bare and errored every frame per live event. The read is now `pcall`'d and `IsSafeNumber`-gated; an unsafe read collapses to full modulation so the shimmer keeps animating.
+- **Era DoT disambiguation now has a deterministic last resort** — `mod.dots` entries accept `priority`; when surviving candidates tie on evidence the highest unique priority claims instead of forfeiting to a bare number (ordered by tick share: Bane of Agony > Corruption > Immolate > Siphon Life > Bane of Doom). Equal priorities still abstain.
+
 ## 4.1.9
 
 ### Added

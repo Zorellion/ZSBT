@@ -148,14 +148,14 @@ local function buildOutgoingMenu()
 			text = L["Pet melee shows as \"Auto Attack\""],
 			isNotRadio = true,
 			checked = function()
-				local cm = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.classModule
-				return cm ~= nil and cm.namePetMelee == true
+				return ZSBT.ClassDB and ZSBT.ClassDB.ToggleEffective
+					and ZSBT.ClassDB.ToggleEffective("namePetMelee") == true
 			end,
 			func = function()
 				local prof = ZSBT.db and ZSBT.db.profile
 				if prof then
 					prof.classModule = prof.classModule or {}
-					prof.classModule.namePetMelee = not (prof.classModule.namePetMelee == true)
+					prof.classModule.namePetMelee = not ZSBT.ClassDB.ToggleEffective("namePetMelee")
 					notifyConfig()
 					refreshActiveDropDown()
 				end

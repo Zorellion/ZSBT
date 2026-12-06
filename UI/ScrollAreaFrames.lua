@@ -985,8 +985,18 @@ local function AE_StepSparkle(ev)
 	local scale = (meta and tonumber(meta.sparkleScale)) or 1
 	if scale < 0.25 then scale = 0.25 elseif scale > 3 then scale = 3 end
 	-- The fontstring's own alpha folds in edge fade + visibility gating.
-	local vis = (ev.fs and ev.fs.GetAlpha and ev.fs:GetAlpha()) or 1
-	if not (type(vis) == "number" and vis > 0) then vis = 0 end
+	-- The read can come back secret (the aura-visibility fold sets alpha
+	-- through the secret-aware curve API); tainted code can't compare or
+	-- multiply it, so an unsafe read collapses to a plain 1 — the shimmer
+	-- keeps animating rather than erroring or ghost-blanking.
+	local vis = 1
+	if ev.fs and ev.fs.GetAlpha then
+		local okA, a = pcall(ev.fs.GetAlpha, ev.fs)
+		if okA and type(a) == "number"
+			and (ZSBT.IsSafeNumber == nil or ZSBT.IsSafeNumber(a)) then
+			vis = (a > 0) and a or 0
+		end
+	end
 	local base = (ev.effectiveFontSize or ev.fontSize or 18) * scale
 	-- Continuous shimmer while the text is up: the ring pulses on a loop
 	-- (expand+fade each cycle), the motes orbit slowly and twinkle.
