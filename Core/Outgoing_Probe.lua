@@ -1026,10 +1026,15 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 		end
 		local critConf = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.outgoing and ZSBT.db.profile.outgoing.crits
 		local profOut = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.outgoing
+		-- Kind-override resolves on table presence alone (same as the
+		-- damage path): the bucket owns its styling (color/sticky/jiggle/
+		-- sound) whenever it exists. .enabled only gates the scroll-area
+		-- redirect below — gating resolution on it made the whole heal
+		-- bucket's settings dead unless routing was also on.
 		if profOut and evt.isCrit == true then
-			if kind == "heal" and type(profOut.critHealing) == "table" and profOut.critHealing.enabled == true then
+			if kind == "heal" and type(profOut.critHealing) == "table" then
 				critConf = profOut.critHealing
-			elseif kind ~= "heal" and type(profOut.critDamage) == "table" and profOut.critDamage.enabled == true then
+			elseif kind ~= "heal" and type(profOut.critDamage) == "table" then
 				critConf = profOut.critDamage
 			end
 		end

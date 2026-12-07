@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.2.1
+
+### Fixed
+- **Outgoing Crit Heals bucket settings were dead unless routing was enabled** — the heal-crit path only adopted the `critHealing` bucket when its "Route to a Different Scroll Area" toggle was on, so Sticky Crit Heals, Sticky Jiggle, crit heal color, sounds, and school-color inherit all silently did nothing for unrouted heal crits (sticky jiggle kept shaking even when disabled). The kind-bucket now resolves on presence alone — matching the damage path — while `.enabled` continues to gate only the scroll-area redirect.
+
 ## 4.2.0
 
 ### Added
