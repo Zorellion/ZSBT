@@ -378,6 +378,7 @@ L["Font Face"] = true
 L["Font Filename"] = true
 L["Font Override"] = true
 L["Font Scale"] = true
+L["Font Settings"] = true
 L["Font Size"] = true
 L["Font Size (0=use scale)"] = true
 L["Font outline thickness."] = true

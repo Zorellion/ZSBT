@@ -756,13 +756,20 @@ local function AE_StepCrack(ev)
 				tostring(ev.meta and ev.meta.stream), tostring(cd and cd.impactFx),
 				tostring(ev.styleId), tostring(ev.critFxId), tostring(ev.fs ~= nil)))
 		end
-		if ev.meta and ev.meta.stream == "incoming" then return end
-		-- Pet crits have their own Impact FX config; everyone else on the
-		-- outgoing side shares the crit-damage bucket's settings.
+		-- Each side reads its own crit-damage bucket's Impact FX config;
+		-- pet crits have a dedicated one. Heal crits never crack — they
+		-- get the sparkle only (impact FX is a damage visual; a heal crit
+		-- whose bucket had it enabled showed blood under the sparkles).
+		if ev.meta and ev.meta.kind == "heal" then return end
 		local prof = ZSBT.db and ZSBT.db.profile
-		local cd = (ev.meta and ev.meta.kind == "pet")
-			and (prof and prof.pets and prof.pets.critDamage)
-			or (prof and prof.outgoing and prof.outgoing.critDamage)
+		local cd
+		if ev.meta and ev.meta.kind == "pet" then
+			cd = prof and prof.pets and prof.pets.critDamage
+		elseif ev.meta and ev.meta.stream == "incoming" then
+			cd = prof and prof.incoming and prof.incoming.critDamage
+		else
+			cd = prof and prof.outgoing and prof.outgoing.critDamage
+		end
 		if not (cd and cd.impactFx == true) then return end
 		if not (_AE_IMPACT_STYLES[ev.styleId] or _AE_IMPACT_STYLES[ev.critFxId]) then return end
 		local fs = ev.fs

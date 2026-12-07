@@ -73,6 +73,11 @@ local function ResolveCritFont(meta)
     end
 
     local critConf = profile.general.critFont or {}
+    -- kindCf: the kind bucket's critFont table regardless of its enabled
+    -- flag. Font props (face/size/outline/scale) still require enabled;
+    -- anim + per-anim intensities are animation settings, not font
+    -- settings, so they apply unconditionally below.
+    local kindCf = nil
     if meta and meta.stream == "incoming" then
         local usedKindOverride = false
         local ik = meta.kind
@@ -80,18 +85,24 @@ local function ResolveCritFont(meta)
             local hc = profile.incoming and profile.incoming.critHealing
             if type(hc) == "table" then
                 local hk = hc.critFont
-                if type(hk) == "table" and hk.enabled == true then
-                    critConf = hk
-                    usedKindOverride = true
+                if type(hk) == "table" then
+                    kindCf = hk
+                    if hk.enabled == true then
+                        critConf = hk
+                        usedKindOverride = true
+                    end
                 end
             end
         else
             local dc = profile.incoming and profile.incoming.critDamage
             if type(dc) == "table" then
                 local dk = dc.critFont
-                if type(dk) == "table" and dk.enabled == true then
-                    critConf = dk
-                    usedKindOverride = true
+                if type(dk) == "table" then
+                    kindCf = dk
+                    if dk.enabled == true then
+                        critConf = dk
+                        usedKindOverride = true
+                    end
                 end
             end
         end
@@ -109,18 +120,24 @@ local function ResolveCritFont(meta)
             local hc = profile.outgoing and profile.outgoing.critHealing
             if type(hc) == "table" then
                 local hk = hc.critFont
-                if type(hk) == "table" and hk.enabled == true then
-                    critConf = hk
-                    usedKindOverride = true
+                if type(hk) == "table" then
+                    kindCf = hk
+                    if hk.enabled == true then
+                        critConf = hk
+                        usedKindOverride = true
+                    end
                 end
             end
         else
             local dc = profile.outgoing and profile.outgoing.critDamage
             if type(dc) == "table" then
                 local dk = dc.critFont
-                if type(dk) == "table" and dk.enabled == true then
-                    critConf = dk
-                    usedKindOverride = true
+                if type(dk) == "table" then
+                    kindCf = dk
+                    if dk.enabled == true then
+                        critConf = dk
+                        usedKindOverride = true
+                    end
                 end
             end
         end
@@ -136,8 +153,11 @@ local function ResolveCritFont(meta)
         -- pets.critDamage.critFont (Crits > Outgoing Pet Crits).
         local pc = profile.pets and profile.pets.critDamage
         local cf = pc and pc.critFont
-        if type(cf) == "table" and cf.enabled == true then
-            critConf = cf
+        if type(cf) == "table" then
+            kindCf = cf
+            if cf.enabled == true then
+                critConf = cf
+            end
         end
     end
     local general = profile.general.font or {}
@@ -151,16 +171,27 @@ local function ResolveCritFont(meta)
         if fetched then critFace = fetched end
     end
 
-    local critSize = tonumber(critConf.size) or 28
-    if critConf.useScale == true then
+    -- Size/outline/scale are bucket styling, not font-face override: they
+    -- apply from the bucket critFont even when its enabled flag is off.
+    -- The enabled flag only owns the font FACE (see faceKey above).
+    local useScale = critConf.useScale
+    if kindCf ~= nil and kindCf.useScale ~= nil then
+        useScale = kindCf.useScale
+    end
+    local critSize = (kindCf and tonumber(kindCf.size)) or tonumber(critConf.size) or 28
+    if useScale == true then
         critSize = nil
     end
-    local outlineKey = critConf.outline or "Thick"
+    local outlineKey = (kindCf and type(kindCf.outline) == "string" and kindCf.outline)
+        or critConf.outline or "Thick"
     local critOutline = ZSBT.OUTLINE_STYLES and ZSBT.OUTLINE_STYLES[outlineKey] or "THICKOUTLINE"
-    local critScale = tonumber(critConf.scale) or 1.5
+    local critScale = (kindCf and tonumber(kindCf.scale)) or tonumber(critConf.scale) or 1.5
 
     local globalCrit = profile.general.critFont
-    local mode = critConf.anim
+    -- Animation is not a font property: a bucket's critFont.anim applies
+    -- even when its font override is off (Override only owns face/size/
+    -- outline/scale). Precedence: bucket anim → resolved conf anim → global.
+    local mode = (kindCf ~= nil and kindCf.anim) or critConf.anim
 	if mode ~= "Area" and mode ~= "Pow" and mode ~= "Slam" and mode ~= "Shockwave" and mode ~= "Ignite" and mode ~= "Chromatic" and mode ~= "Stomp" and mode ~= "ScreenPunch" and mode ~= "Shatter" and mode ~= "Afterimage" and mode ~= "Rumble" then
         mode = globalCrit and globalCrit.anim
     end
@@ -174,28 +205,28 @@ local function ResolveCritFont(meta)
 
 	local fxIntensity
 	if mode == "Shockwave" then
-		fxIntensity = tonumber(critConf.shockwaveIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.shockwaveIntensity)) or tonumber(critConf.shockwaveIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.shockwaveIntensity) end
 	elseif mode == "Ignite" then
-		fxIntensity = tonumber(critConf.igniteIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.igniteIntensity)) or tonumber(critConf.igniteIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.igniteIntensity) end
 	elseif mode == "Chromatic" then
-		fxIntensity = tonumber(critConf.chromaticIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.chromaticIntensity)) or tonumber(critConf.chromaticIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.chromaticIntensity) end
 	elseif mode == "Stomp" then
-		fxIntensity = tonumber(critConf.stompIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.stompIntensity)) or tonumber(critConf.stompIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.stompIntensity) end
 	elseif mode == "ScreenPunch" then
-		fxIntensity = tonumber(critConf.screenPunchIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.screenPunchIntensity)) or tonumber(critConf.screenPunchIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.screenPunchIntensity) end
 	elseif mode == "Shatter" then
-		fxIntensity = tonumber(critConf.shatterIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.shatterIntensity)) or tonumber(critConf.shatterIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.shatterIntensity) end
 	elseif mode == "Afterimage" then
-		fxIntensity = tonumber(critConf.afterimageIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.afterimageIntensity)) or tonumber(critConf.afterimageIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.afterimageIntensity) end
 	elseif mode == "Rumble" then
-		fxIntensity = tonumber(critConf.rumbleIntensity)
+		fxIntensity = (kindCf and tonumber(kindCf.rumbleIntensity)) or tonumber(critConf.rumbleIntensity)
 		if fxIntensity == nil then fxIntensity = globalCrit and tonumber(globalCrit.rumbleIntensity) end
 	end
 	if fxIntensity == nil then fxIntensity = 1.0 end

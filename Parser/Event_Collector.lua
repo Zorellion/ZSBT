@@ -4230,8 +4230,17 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 			end
 		end
 		if not isPlayerAlias then
+			-- A friendly unit that IS another player (party/raid member,
+			-- nearby caster) is never a temporary pet — their casts must
+			-- not enter the pet-cast pool, where they would name pet-route
+			-- hits and pollute claim provenance.
+			local otherPlayer = false
+			if UnitIsPlayer then
+				local okPl, plRes = pcall(UnitIsPlayer, unit)
+				if okPl and plRes == true then otherPlayer = true end
+			end
 			local okF, isFriend = pcall(UnitIsFriend, "player", unit)
-			if okF and isFriend == true then
+			if okF and isFriend == true and not otherPlayer then
 				local zbtc2 = ZSBT.ZBattleText
 				-- Same-class followers share our spellbook: their casts
 				-- can never name pet damage, so player sids are refused.
@@ -4266,6 +4275,38 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 	end
 
 	if unit == "player" then
+		-- Midnight (12.x): UNIT_SPELLCAST_SUCCEEDED fires for OTHER players'
+		-- casts and reports them under the "player" token — the event no
+		-- longer proves the local client cast anything. A foreign cast must
+		-- never enter player cast-correlation state: it stamps
+		-- _lastPlayerSpellId, enqueues pending-cast records, seeds dots/sig
+		-- windows, and wounds then claim foreign damage as our own named
+		-- casts (observed: a healer's client showed a nearby shaman's whole
+		-- rotation — Voltaic Blaze/Stormstrike/Flame Shock — as the
+		-- player's casts, and dummy wounds emitted under those sids).
+		-- Verified provenance only: the sid is in the player's own
+		-- spellbook, or a UNIT_SPELLCAST_SENT record matches this cast —
+		-- SENT is keypress-bound and fires only for the local client.
+		local ownCast = isPlayerSpellId(spellId)
+		if not ownCast and type(self._sentCasts) == "table" then
+			local tC = now()
+			for i = #self._sentCasts, 1, -1 do
+				local e = self._sentCasts[i]
+				if (tC - (e.at or 0)) > 2.0 then break end
+				if e.spellId == spellId
+					or (guid ~= nil and e.guid ~= nil and e.guid == guid) then
+					ownCast = true
+					break
+				end
+			end
+		end
+		if not ownCast then
+			local zf = ZSBT.ZBattleText
+			if zf and zf.FileLog then
+				zf:FileLog("FOREIGN_CAST sid=%s", tostring(spellId))
+			end
+			return
+		end
 		self._castToken = (self._castToken or 0) + 1
 		-- Self-damage anchor: drains live in mod.exclude (they must never
 		-- name outgoing wounds), so the excluded gate below skips their
@@ -6232,12 +6273,19 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 									-- can only be our cleave/AoE when we cast or swung
 									-- very recently; otherwise it is foreign traffic
 									-- stealing lingering filtered lines.
+									-- Damage-capable activity only: ANY cast arming
+									-- this window let a healer's HoT casts stream a
+									-- nearby fight's nameplate wounds through the
+									-- generic emit — observed: resto druid healing a
+									-- dummy group showed foreign melee as damage.
+									-- _lastPlayerDamageCastAt only stamps casts that
+									-- passed the enqueue damage gate (heals refuse).
 									local ownActive = false
 									do
-										local lastCast = self._lastPlayerSpellAt
-										if type(lastCast) == "number"
-											and (H.now() - lastCast) >= 0
-											and (H.now() - lastCast) <= 2.0 then
+										local lastDmg = self._lastPlayerDamageCastAt
+										if type(lastDmg) == "number"
+											and (H.now() - lastDmg) >= 0
+											and (H.now() - lastDmg) <= 2.0 then
 											ownActive = true
 										end
 									end
@@ -6245,7 +6293,23 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 										local okC, res = pcall(UnitAffectingCombat, "player")
 										if okC and res == true
 											and (H.now() - (self._lastTargetWoundAt or 0)) <= 2.0 then
-											ownActive = true
+											-- Foreign hits on the target keep this
+											-- stamp fresh forever — require a real
+											-- swing of ours behind it. Clients
+											-- without PLAYER_SWING keep the old arm.
+											if self._swingSupported ~= true then
+												ownActive = true
+											elseif type(self._swingAt) == "table" then
+												local tSw = H.now()
+												for _, swAt in pairs(self._swingAt) do
+													if type(swAt) == "number"
+														and (tSw - swAt) >= 0
+														and (tSw - swAt) <= 2.0 then
+														ownActive = true
+														break
+													end
+												end
+											end
 										end
 									end
 									if not ownActive then
@@ -8270,8 +8334,8 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							return
 						end
 					end
-					local lastAt = self._lastPlayerSpellAt
-					local lastId = self._lastPlayerSpellId
+					local lastAt = self._lastPlayerDamageCastAt
+					local lastId = self._lastPlayerDamageCastId
 					if type(lastAt) == "number" and type(lastId) == "number" then
 						local age = t - lastAt
 						local maxAge = castWindow
@@ -8310,14 +8374,17 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				-- matchedCast may already be set by the PHYS_PET/GROUP_GATE veto
 				-- bypass; the make-it-work tail must not overwrite or re-drop it.
 				if matchedCast == nil then
-					local lastAt = self._lastPlayerSpellAt
+					local lastAt = self._lastPlayerDamageCastAt
 					if type(lastAt) == "number" then
 					local age = t - lastAt
 					if age >= 0 and age <= 1.25 then
 						-- If we have a last spell id, prefer attributing to it over emitting spellId=nil.
 						-- Shadow Bolt landings frequently arrive via UNIT_COMBAT(target) with no clean
 						-- pending-cast match; treat them as the last cast within a longer window.
-						local lastId = self._lastPlayerSpellId
+						-- Damage pin only: _lastPlayerSpellId also stamps
+						-- heals — a heal sid claiming a same-school foreign
+						-- wound emits it as our named damage.
+						local lastId = self._lastPlayerDamageCastId
 						if type(lastId) == "number" then
 							local maxAge = 1.25
 							local travelMax = ZSBT.ClassDB and ZSBT.ClassDB.CastTravelMaxAge

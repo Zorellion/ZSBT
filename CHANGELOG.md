@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.2.2
+
+### Changed
+- **Crit buckets reorganized into bordered sections** — every crit bucket on the Crits page (Incoming Crit Damage, Incoming Crit Heals, Outgoing Crit Damage, Outgoing Crit Heals, Outgoing Pet Crits) now renders as three labeled inline groups instead of a flat list: **Font Settings** (Override Crit Font, face, scale-mode, size, scale, outline, color, school colors), **Crit Animation** (scroll-area routing, sticky/jiggle, animation picker, per-animation intensities, Impact FX, sparkle), and **Play a Sound** (sound toggle, select, test, thresholds).
+- **"Override Crit Font" now gates only the font face** — size, scale, outline, use-scale, animation, and per-animation intensities apply from a bucket's crit font table unconditionally; the toggle only owns whether the custom font *face* is used. Previously every non-trivial crit option was hidden until the override was on.
+- **Sticky Jiggle only shows when the resolved crit animation is Pow** — it was always Pow-only in the engine; the option now hides itself under other animations instead of sitting as a dead toggle.
+- **Quick Control Bar reskin** — the floating control bar now uses the config shell's chrome (flat panels, 1px edges, gold-accent hover) instead of the Blizzard panel/button templates. Buttons size to their text (long class names like "Demon Hunter" fit), class names render title-cased, and the bar measures itself instead of using a fixed width.
+
+### Added
+- **Impact FX for incoming crit damage** — the screen-crack/blood-splatter decal + flash can now pop on incoming crits too (Crits → Incoming Crit Damage → Impact FX), with its own independent settings (`incoming.critDamage.impactFx*`).
+- **Incoming crit damage gained the four missing intensity sliders** — Shockwave, Ignite, Chromatic, and Stomp intensities now exist for the incoming damage bucket, matching every other crit bucket's set.
+
+### Fixed
+- **Nearby players' damage bled through the outgoing scroll while healing** — on 12.x, `UNIT_SPELLCAST_SUCCEEDED` fires for *other players'* casts and reports them under the `"player"` token, so every nearby caster's rotation was stamped into player-cast correlation state (pending casts, last-cast anchors, signature windows, dot seeds) and shared-target wounds claimed their spell ids as yours (observed: a resto druid healing a dummy group showed a nearby shaman's whole kit as outgoing hits). The `"player"` branch now verifies provenance before touching correlation state — a cast is accepted only if the spell id is in your own spellbook or a `UNIT_SPELLCAST_SENT` record matches by sid/castGUID (SENT is keypress-bound and fires only for the local client); unverified casts are dropped and logged as `FOREIGN_CAST`. Friendly-unit casts entering the pet-cast pool now also require `not UnitIsPlayer(unit)` — a real player is never a temporary pet.
+- **Foreign wounds still emitted as generic damage off-target** — the off-target `ownActive` gate armed on *any* recent cast, so a healer's HoT casts kept the window permanently open and nearby nameplate wounds streamed through as unnamed numbers. The gate now requires damage-capable activity: a recent damage-pinned cast (heals are refused by the enqueue damage gate) or, for the combat+target-wound arm, a real `PLAYER_SWING` of yours — foreign hits on your target were keeping that stamp fresh forever. Clients without `PLAYER_SWING` keep the old arm. The same-slot `lastId` wound-claim sites now read the damage pin too, so a heal spell id can never bind a same-school foreign wound as named damage.
+- **Incoming Crit Heals crit scale was dead** — the incoming heal path hardcoded `critScale = 1.2`, and the resolved bucket scale only fills the field when it's unset — so the Crit Scale slider for incoming heal crits never did anything. The bucket's scale now wins when configured, with 1.2 remaining the heal-crit default.
+- **Heal crits drew Impact FX under the sparkle** — the crack/blood step read the crit-*damage* bucket's Impact FX config for every crit in the stream, so heal crits with it enabled showed a blood splatter beneath the heal sparkle. Heal crits now skip the impact pass entirely and keep sparkle only.
+- **Quick Control Bar invisible on Forever** — the new sizing path read font/frame metrics (`GetStringWidth`, `GetLeft`/`GetRight`) that can return secret values under addon taint; the first `math.ceil` on one aborted init and left a zero-width frame. Sizing is now computed arithmetically and metric reads are `pcall`'d + `IsSafeNumber`-gated.
+
 ## 4.2.1
 
 ### Fixed

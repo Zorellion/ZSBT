@@ -34,6 +34,49 @@ local function SafeGetSpellName(spellID)
     return nil
 end
 
+------------------------------------------------------------------------
+-- Resolved crit animation for UI gating. Mirrors ResolveCritFont's
+-- precedence: bucket critFont.anim → stream critFont.anim →
+-- general.critFont.anim → "Pow". The bucket pick applies regardless of
+-- the bucket's font-override flag (animation is not a font property).
+------------------------------------------------------------------------
+local VALID_CRIT_ANIMS = {
+    Area = true, Pow = true, Slam = true, Shockwave = true, Ignite = true,
+    Chromatic = true, Stomp = true, ScreenPunch = true, Shatter = true,
+    Afterimage = true, Rumble = true,
+}
+local function ValidCritAnim(a)
+    return (type(a) == "string" and VALID_CRIT_ANIMS[a]) and a or nil
+end
+local function critBucketAnim(stream, kind)
+    local prof = ZSBT.db and ZSBT.db.profile
+    if not prof then return "Pow" end
+    local a
+    if kind == "pet" then
+        local cf = prof.pets and prof.pets.critDamage and prof.pets.critDamage.critFont
+        a = (type(cf) == "table") and ValidCritAnim(cf.anim) or nil
+    else
+        local sd = prof[stream]
+        local bucket = sd and sd[kind == "heal" and "critHealing" or "critDamage"]
+        local cf = bucket and bucket.critFont
+        a = (type(cf) == "table") and ValidCritAnim(cf.anim) or nil
+        -- Incoming heal crits emit critAnim = bucket.anim or "Area";
+        -- the stream/global critFont anim does not cascade to them.
+        if stream == "incoming" and kind == "heal" then
+            return a or "Area"
+        end
+        if a == nil then
+            local sf = sd and sd.critFont
+            a = (type(sf) == "table") and ValidCritAnim(sf.anim) or nil
+        end
+    end
+    if a == nil then
+        local gf = prof.general and prof.general.critFont
+        a = (type(gf) == "table") and ValidCritAnim(gf.anim) or nil
+    end
+    return a or "Pow"
+end
+
 if StaticPopupDialogs and not StaticPopupDialogs["TRUESTRIKE_REMOVE_SPELL"] then
 	StaticPopupDialogs["TRUESTRIKE_REMOVE_SPELL"] = {
 		text = L["Remove %s from tracking?"],
@@ -6531,7 +6574,7 @@ function ZSBT._harvestPetArgs(args)
 	return args
 end
 
-function ZSBT._CritBucketGroup(label, bucket, order)
+function ZSBT._BucketGroup(label, bucket, order)
 	return {
 		type = "group",
 		name = label,
@@ -6540,7 +6583,40 @@ function ZSBT._CritBucketGroup(label, bucket, order)
 		args = (type(bucket) == "table") and bucket or {},
 	}
 end
-ZSBT._BucketGroup = ZSBT._CritBucketGroup
+
+-- Crit buckets render their flat args as three bordered inline groups —
+-- Font Settings / Crit Animation / Play a Sound — partitioned by order
+-- range (font <20, animation 20-49, sound 50+). Pet has no sound args,
+-- so its third section simply never materializes.
+local CRIT_SECTIONS = {
+	{ key = "critSectionFont",  name = "|cFFFFD100" .. L["Font Settings"] .. "|r",  order = 5  },
+	{ key = "critSectionAnim",  name = "|cFFFFD100" .. L["Crit Animation"] .. "|r", order = 20 },
+	{ key = "critSectionSound", name = "|cFFFFD100" .. L["Play a Sound"] .. "|r",   order = 50 },
+}
+function ZSBT._CritBucketGroup(label, bucket, order)
+	local args = {}
+	if type(bucket) == "table" then
+		local dst = { {}, {}, {} }
+		for k, v in pairs(bucket) do
+			local o = (type(v) == "table" and tonumber(v.order)) or 0
+			local i = (o < 20) and 1 or (o < 50) and 2 or 3
+			dst[i][k] = v
+		end
+		for i, s in ipairs(CRIT_SECTIONS) do
+			if next(dst[i]) then
+				args[s.key] = { type = "group", name = s.name, order = s.order,
+					inline = true, args = dst[i] }
+			end
+		end
+	end
+	return {
+		type = "group",
+		name = label,
+		order = order,
+		childGroups = "tree",
+		args = args,
+	}
+end
 
 ------------------------------------------------------------------------
 -- Misses buckets: the harvested "Show Misses / Avoids"
@@ -6823,13 +6899,13 @@ function ZSBT.BuildTab_Incoming()
 			headerCritsSplitDamage = {
 				type  = "header",
 				name  = L["Incoming Crit Damage"],
-				order = 4.41,
+				order = 5,
 			},
 			incomingCritDamageFontEnabled = {
 				type  = "toggle",
 				name  = L["Override Crit Font (Incoming Crit Damage)"],
 				desc  = L["If enabled, incoming critical damage uses this crit font instead of the Global Crit Font."],
-				order = 4.415,
+				order = 10,
 				width = "full",
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
@@ -6846,7 +6922,7 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Font Face"],
 				desc   = L["Font used for incoming critical damage."],
-				order  = 4.416,
+				order = 11,
 				values = function() return ZSBT.BuildFontDropdown() end,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
@@ -6875,17 +6951,13 @@ function ZSBT.BuildTab_Incoming()
 				type  = "range",
 				name  = L["Crit Font Size"],
 				desc  = L["Font size for incoming critical damage text."],
-				order = 4.417,
+				order = 13,
 				min   = ZSBT.FONT_SIZE_MIN,
 				max   = 48,
 				step  = 1,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return type(cf) == "table" and cf.useScale == true
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
@@ -6902,16 +6974,8 @@ function ZSBT.BuildTab_Incoming()
 				type  = "toggle",
 				name  = L["Use Crit Scale (instead of fixed size)"],
 				desc  = L["When enabled, crit size is derived from your normal font size using Crit Scale."],
-				order = 4.418,
+				order = 12,
 				width = "full",
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
 					return cf and cf.useScale == true
@@ -6927,20 +6991,9 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Animation"],
 				desc   = L["Choose how crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
-				order  = 4.419,
+				order = 25,
 				values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				get    = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return (cf and (cf.anim == "Area" or cf.anim == "Pow" or cf.anim == "Slam" or cf.anim == "Shockwave" or cf.anim == "Ignite" or cf.anim == "Chromatic" or cf.anim == "Stomp" or cf.anim == "ScreenPunch" or cf.anim == "Shatter" or cf.anim == "Afterimage" or cf.anim == "Rumble")) and cf.anim or "Pow"
-				end,
+				get    = function() return critBucketAnim("incoming", "damage") end,
 				set    = function(_, val)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
 					ZSBT.db.profile.incoming.critDamage.critFont = ZSBT.db.profile.incoming.critDamage.critFont or {}
@@ -6948,24 +7001,213 @@ function ZSBT.BuildTab_Incoming()
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
-			incomingCritDamageScreenPunchIntensity = {
+			incomingCritImpactFxHeader = {
+				type   = "header",
+				name   = L["Impact FX"],
+				order = 34,
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+			},
+			incomingCritImpactFx = {
+				type  = "toggle",
+				name  = L["Impact FX (Crack + Flash)"],
+				desc  = L["Incoming crits pop a screen-crack or splatter decal and flash at the moment of impact."],
+				order = 35,
+				width = "full",
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.incoming.critDamage
+						and ZSBT.db.profile.incoming.critDamage.impactFx == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.impactFx = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritImpactFxStyle = {
+				type   = "select",
+				name   = L["Impact FX Style"],
+				desc   = L["Which decal appears at the moment of impact."],
+				order = 36,
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFx == true)
+				end,
+				get    = function()
+					return ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFxStyle or "crack"
+				end,
+				set    = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+				end,
+			},
+			incomingCritImpactFxScale = {
 				type  = "range",
-				name  = L["ScreenPunch Intensity"],
-				order = 4.4201,
+				name  = L["Impact FX Scale"],
+				desc  = L["Size of the decal relative to the crit text."],
+				order = 37, min = 0.5, max = 3.0, step = 0.05,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFxScale or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.impactFxScale = v
+				end,
+			},
+			incomingCritImpactFxDur = {
+				type  = "range",
+				name  = L["Impact FX Duration"],
+				desc  = L["How long the decal lingers before fading out."],
+				order = 38, min = 0.3, max = 3.0, step = 0.1,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFxDur or 1.3
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.impactFxDur = v
+				end,
+			},
+			incomingCritImpactFxAlpha = {
+				type  = "range",
+				name  = L["Impact FX Opacity"],
+				desc  = L["Peak darkness of the decal."],
+				order = 39, min = 0.1, max = 1.0, step = 0.05,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("incoming", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFxAlpha or 0.95
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.impactFxAlpha = v
+				end,
+			},
+			incomingCritDamageShockwaveIntensity = {
+				type  = "range",
+				name  = L["Shockwave Intensity"],
+				order = 26,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "ScreenPunch")
-				end,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Shockwave" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return (type(cf) == "table" and type(cf.screenPunchIntensity) == "number") and cf.screenPunchIntensity or 1.0
+					if type(cf) == "table" and type(cf.shockwaveIntensity) == "number" then return cf.shockwaveIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shockwaveIntensity) == "number") and gf.shockwaveIntensity or 1.0
+				end,
+				set   = function(_, val)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.critFont = ZSBT.db.profile.incoming.critDamage.critFont or {}
+					ZSBT.db.profile.incoming.critDamage.critFont.shockwaveIntensity = val
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritDamageIgniteIntensity = {
+				type  = "range",
+				name  = L["Ignite Intensity"],
+				order = 27,
+				min   = 0,
+				max   = 3.0,
+				step  = 0.1,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Ignite" end,
+				get   = function()
+					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
+					if type(cf) == "table" and type(cf.igniteIntensity) == "number" then return cf.igniteIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.igniteIntensity) == "number") and gf.igniteIntensity or 1.0
+				end,
+				set   = function(_, val)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.critFont = ZSBT.db.profile.incoming.critDamage.critFont or {}
+					ZSBT.db.profile.incoming.critDamage.critFont.igniteIntensity = val
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritDamageChromaticIntensity = {
+				type  = "range",
+				name  = L["Chromatic Intensity"],
+				order = 28,
+				min   = 0,
+				max   = 3.0,
+				step  = 0.1,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Chromatic" end,
+				get   = function()
+					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
+					if type(cf) == "table" and type(cf.chromaticIntensity) == "number" then return cf.chromaticIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.chromaticIntensity) == "number") and gf.chromaticIntensity or 1.0
+				end,
+				set   = function(_, val)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.critFont = ZSBT.db.profile.incoming.critDamage.critFont or {}
+					ZSBT.db.profile.incoming.critDamage.critFont.chromaticIntensity = val
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritDamageStompIntensity = {
+				type  = "range",
+				name  = L["Stomp Intensity"],
+				order = 29,
+				min   = 0,
+				max   = 3.0,
+				step  = 0.1,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Stomp" end,
+				get   = function()
+					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
+					if type(cf) == "table" and type(cf.stompIntensity) == "number" then return cf.stompIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.stompIntensity) == "number") and gf.stompIntensity or 1.0
+				end,
+				set   = function(_, val)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.critFont = ZSBT.db.profile.incoming.critDamage.critFont or {}
+					ZSBT.db.profile.incoming.critDamage.critFont.stompIntensity = val
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritDamageScreenPunchIntensity = {
+				type  = "range",
+				name  = L["ScreenPunch Intensity"],
+				order = 30,
+				min   = 0,
+				max   = 3.0,
+				step  = 0.1,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "ScreenPunch" end,
+				get   = function()
+					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
+					if type(cf) == "table" and type(cf.screenPunchIntensity) == "number" then return cf.screenPunchIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.screenPunchIntensity) == "number") and gf.screenPunchIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
@@ -6977,21 +7219,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritDamageShatterIntensity = {
 				type  = "range",
 				name  = L["Shatter Intensity"],
-				order = 4.4202,
+				order = 31,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shatter")
-				end,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Shatter" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return (type(cf) == "table" and type(cf.shatterIntensity) == "number") and cf.shatterIntensity or 1.0
+					if type(cf) == "table" and type(cf.shatterIntensity) == "number" then return cf.shatterIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shatterIntensity) == "number") and gf.shatterIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
@@ -7003,21 +7240,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritDamageAfterimageIntensity = {
 				type  = "range",
 				name  = L["Afterimage Intensity"],
-				order = 4.4203,
+				order = 32,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Afterimage")
-				end,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Afterimage" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return (type(cf) == "table" and type(cf.afterimageIntensity) == "number") and cf.afterimageIntensity or 1.0
+					if type(cf) == "table" and type(cf.afterimageIntensity) == "number" then return cf.afterimageIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.afterimageIntensity) == "number") and gf.afterimageIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
@@ -7029,21 +7261,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritDamageRumbleIntensity = {
 				type  = "range",
 				name  = L["Rumble Intensity"],
-				order = 4.4204,
+				order = 33,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Rumble")
-				end,
+				hidden = function() return critBucketAnim("incoming", "damage") ~= "Rumble" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return (type(cf) == "table" and type(cf.rumbleIntensity) == "number") and cf.rumbleIntensity or 1.0
+					if type(cf) == "table" and type(cf.rumbleIntensity) == "number" then return cf.rumbleIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.rumbleIntensity) == "number") and gf.rumbleIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
@@ -7056,16 +7283,8 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Outline"],
 				desc   = L["Outline style for incoming critical damage text."],
-				order  = 4.42,
+				order = 15,
 				values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get    = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
 					return (cf and cf.outline) or "Thick"
@@ -7081,17 +7300,13 @@ function ZSBT.BuildTab_Incoming()
 				type  = "range",
 				name  = L["Crit Scale"],
 				desc  = L["Scale multiplier vs normal font size."],
-				order = 4.421,
+				order = 14,
 				min   = 1.0,
 				max   = 3.0,
 				step  = 0.1,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or not (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return not (type(cf) == "table" and cf.useScale == true)
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.critFont
@@ -7109,7 +7324,7 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Route Incoming Crit Damage to a Different Scroll Area"],
 				desc  = L["If enabled, incoming critical damage uses the crit scroll area below."],
 				width = "full",
-				order = 4.422,
+				order = 21,
 				get   = function() return ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.enabled == true end,
 				set   = function(_, v)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
@@ -7120,7 +7335,7 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Damage Scroll Area"],
 				desc   = L["Scroll area to use for incoming critical damage when routing is enabled."],
-				order  = 4.43,
+				order = 22,
 				values = function() return ZSBT.GetScrollAreaNames() end,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critDamage
@@ -7139,7 +7354,7 @@ function ZSBT.BuildTab_Incoming()
 				type  = "color",
 				name  = L["Crit Damage Color"],
 				desc  = L["Color for incoming critical damage."],
-				order = 4.44,
+				order = 16,
 				get = function()
 					local c = ZSBT.db.profile.incoming.critDamage
 					local col = c and c.color
@@ -7156,7 +7371,7 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Sticky Crit Damage (slightly bigger + longer)"],
 				desc  = L["Makes incoming critical damage feel more impactful by slightly increasing size and on-screen duration."],
 				width = "full",
-				order = 4.45,
+				order = 23,
 				get   = function()
 					local c = ZSBT.db.profile.incoming.critDamage
 					return c == nil or c.sticky ~= false
@@ -7171,10 +7386,11 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Sticky Jiggle (shake)"],
 				desc  = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
 				width = "full",
-				order = 4.451,
+				order = 24,
 				hidden = function()
 					local c = ZSBT.db.profile.incoming.critDamage
-					return not (c == nil or c.sticky ~= false)
+					if not (c == nil or c.sticky ~= false) then return true end
+					return critBucketAnim("incoming", "damage") ~= "Pow"
 				end,
 				get   = function()
 					local c = ZSBT.db.profile.incoming.critDamage
@@ -7190,7 +7406,7 @@ function ZSBT.BuildTab_Incoming()
 				name = L["Play a Sound on Incoming Crit Damage"],
 				desc = L["Plays a sound when you take a critical hit."],
 				width = "full",
-				order = 4.46,
+				order = 51,
 				get = function()
 					local c = ZSBT.db.profile.incoming.critDamage
 					return c and c.soundEnabled == true
@@ -7204,7 +7420,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "select",
 				name = L["Crit Damage Sound"],
 				desc = L["Sound to play when an incoming crit damage triggers."],
-				order = 4.47,
+				order = 52,
 				values = function() return (ZSBT.BuildSoundDropdown and ZSBT.BuildSoundDropdown()) or { ["None"] = L["None"] } end,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critDamage
@@ -7222,7 +7438,7 @@ function ZSBT.BuildTab_Incoming()
 			critDamageSoundTest = {
 				type = "execute",
 				name = L["Test Crit Damage Sound"],
-				order = 4.48,
+				order = 53,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critDamage
 					return not (c and c.soundEnabled == true)
@@ -7238,7 +7454,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "range",
 				name = L["Minimum Crit Damage Amount (sound)"],
 				desc = L["Only play the crit sound when the crit amount is at or above this value. In instances, the exact amount may be unavailable."],
-				order = 4.49,
+				order = 54,
 				min = 0,
 				max = 999999,
 				softMax = 250000,
@@ -7260,7 +7476,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "select",
 				name = L["Instances: When amount is unavailable (damage)"],
 				desc = L["In dungeons/raids, crit amounts can be protected/secret. Choose how crit sounds behave when the amount can't be safely compared."],
-				order = 4.5,
+				order = 55,
 				values = function()
 					return {
 						["Any Crit"] = L["Any Crit"],
@@ -7381,13 +7597,13 @@ function ZSBT.BuildTab_Incoming()
 			headerCritsSplitHealing = {
 				type  = "header",
 				name  = L["Incoming Crit Heals"],
-				order = 15,
+				order = 5,
 			},
 			incomingCritHealingFontEnabled = {
 				type  = "toggle",
 				name  = L["Override Crit Font (Incoming Crit Heals)"],
 				desc  = L["If enabled, incoming critical heals use this crit font instead of the Global Crit Font."],
-				order = 15.01,
+				order = 10,
 				width = "full",
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
@@ -7404,7 +7620,7 @@ function ZSBT.BuildTab_Incoming()
 				type  = "toggle",
 				name  = L["Crit Heal Sparkle"],
 				desc  = L["Adds a shimmering star sparkle around incoming critical heals."],
-				order = 15.04,
+				order = 40,
 				width = "full",
 				get   = function()
 					local ch = ZSBT.db.profile.incoming.critHealing
@@ -7420,7 +7636,7 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Font Face"],
 				desc   = L["Font used for incoming critical heals."],
-				order  = 15.02,
+				order = 11,
 				values = function() return ZSBT.BuildFontDropdown() end,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
@@ -7449,17 +7665,13 @@ function ZSBT.BuildTab_Incoming()
 				type  = "range",
 				name  = L["Crit Font Size"],
 				desc  = L["Font size for incoming critical heal text."],
-				order = 15.03,
+				order = 13,
 				min   = ZSBT.FONT_SIZE_MIN,
 				max   = 48,
 				step  = 1,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return type(cf) == "table" and cf.useScale == true
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
@@ -7476,16 +7688,8 @@ function ZSBT.BuildTab_Incoming()
 				type  = "toggle",
 				name  = L["Use Crit Scale (instead of fixed size)"],
 				desc  = L["When enabled, crit size is derived from your normal font size using Crit Scale."],
-				order = 15.035,
+				order = 12,
 				width = "full",
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
 					return cf and cf.useScale == true
@@ -7501,20 +7705,9 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Animation"],
 				desc   = L["Choose how crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
-				order  = 15.04,
+				order = 25,
 				values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				get    = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (cf and (cf.anim == "Area" or cf.anim == "Pow" or cf.anim == "Slam" or cf.anim == "Shockwave" or cf.anim == "Ignite" or cf.anim == "Chromatic" or cf.anim == "Stomp" or cf.anim == "ScreenPunch" or cf.anim == "Shatter" or cf.anim == "Afterimage" or cf.anim == "Rumble")) and cf.anim or "Pow"
-				end,
+				get    = function() return critBucketAnim("incoming", "heal") end,
 				set    = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
 					ZSBT.db.profile.incoming.critHealing.critFont = ZSBT.db.profile.incoming.critHealing.critFont or {}
@@ -7525,21 +7718,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingShockwaveIntensity = {
 				type  = "range",
 				name  = L["Shockwave Intensity"],
-				order = 15.041,
+				order = 26,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shockwave")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Shockwave" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.shockwaveIntensity) == "number") and cf.shockwaveIntensity or 1.0
+					if type(cf) == "table" and type(cf.shockwaveIntensity) == "number" then return cf.shockwaveIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shockwaveIntensity) == "number") and gf.shockwaveIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7551,21 +7739,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingIgniteIntensity = {
 				type  = "range",
 				name  = L["Ignite Intensity"],
-				order = 15.042,
+				order = 27,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Ignite")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Ignite" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.igniteIntensity) == "number") and cf.igniteIntensity or 1.0
+					if type(cf) == "table" and type(cf.igniteIntensity) == "number" then return cf.igniteIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.igniteIntensity) == "number") and gf.igniteIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7577,21 +7760,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingChromaticIntensity = {
 				type  = "range",
 				name  = L["Chromatic Intensity"],
-				order = 15.043,
+				order = 28,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Chromatic")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Chromatic" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.chromaticIntensity) == "number") and cf.chromaticIntensity or 1.0
+					if type(cf) == "table" and type(cf.chromaticIntensity) == "number" then return cf.chromaticIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.chromaticIntensity) == "number") and gf.chromaticIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7603,21 +7781,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingStompIntensity = {
 				type  = "range",
 				name  = L["Stomp Intensity"],
-				order = 15.044,
+				order = 29,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Stomp")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Stomp" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.stompIntensity) == "number") and cf.stompIntensity or 1.0
+					if type(cf) == "table" and type(cf.stompIntensity) == "number" then return cf.stompIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.stompIntensity) == "number") and gf.stompIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7629,21 +7802,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingScreenPunchIntensity = {
 				type  = "range",
 				name  = L["ScreenPunch Intensity"],
-				order = 15.0441,
+				order = 30,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "ScreenPunch")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "ScreenPunch" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.screenPunchIntensity) == "number") and cf.screenPunchIntensity or 1.0
+					if type(cf) == "table" and type(cf.screenPunchIntensity) == "number" then return cf.screenPunchIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.screenPunchIntensity) == "number") and gf.screenPunchIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7655,21 +7823,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingShatterIntensity = {
 				type  = "range",
 				name  = L["Shatter Intensity"],
-				order = 15.0442,
+				order = 31,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shatter")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Shatter" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.shatterIntensity) == "number") and cf.shatterIntensity or 1.0
+					if type(cf) == "table" and type(cf.shatterIntensity) == "number" then return cf.shatterIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shatterIntensity) == "number") and gf.shatterIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7681,21 +7844,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingAfterimageIntensity = {
 				type  = "range",
 				name  = L["Afterimage Intensity"],
-				order = 15.0443,
+				order = 32,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Afterimage")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Afterimage" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.afterimageIntensity) == "number") and cf.afterimageIntensity or 1.0
+					if type(cf) == "table" and type(cf.afterimageIntensity) == "number" then return cf.afterimageIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.afterimageIntensity) == "number") and gf.afterimageIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7707,21 +7865,16 @@ function ZSBT.BuildTab_Incoming()
 			incomingCritHealingRumbleIntensity = {
 				type  = "range",
 				name  = L["Rumble Intensity"],
-				order = 15.0444,
+				order = 33,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Rumble")
-				end,
+				hidden = function() return critBucketAnim("incoming", "heal") ~= "Rumble" end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return (type(cf) == "table" and type(cf.rumbleIntensity) == "number") and cf.rumbleIntensity or 1.0
+					if type(cf) == "table" and type(cf.rumbleIntensity) == "number" then return cf.rumbleIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.rumbleIntensity) == "number") and gf.rumbleIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7734,16 +7887,8 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Outline"],
 				desc   = L["Outline style for incoming critical heal text."],
-				order  = 15.05,
+				order = 15,
 				values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
-				disabled = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get    = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
 					return (cf and cf.outline) or "Thick"
@@ -7759,17 +7904,13 @@ function ZSBT.BuildTab_Incoming()
 				type  = "range",
 				name  = L["Crit Scale"],
 				desc  = L["Scale multiplier vs normal font size."],
-				order = 15.06,
+				order = 14,
 				min   = 1.0,
 				max   = 3.0,
 				step  = 0.1,
 				disabled = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or not (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return not (type(cf) == "table" and cf.useScale == true)
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.critFont
@@ -7787,7 +7928,7 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Route Incoming Crit Heals to a Different Scroll Area"],
 				desc  = L["If enabled, incoming critical heals use the crit scroll area below."],
 				width = "full",
-				order = 15.1,
+				order = 21,
 				get   = function() return ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.enabled == true end,
 				set   = function(_, v)
 					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
@@ -7798,7 +7939,7 @@ function ZSBT.BuildTab_Incoming()
 				type   = "select",
 				name   = L["Crit Heal Scroll Area"],
 				desc   = L["Scroll area to use for incoming critical heals when routing is enabled."],
-				order  = 15.2,
+				order = 22,
 				values = function() return ZSBT.GetScrollAreaNames() end,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critHealing
@@ -7817,7 +7958,7 @@ function ZSBT.BuildTab_Incoming()
 				type  = "color",
 				name  = L["Crit Heal Color"],
 				desc  = L["Color for incoming critical heals."],
-				order = 15.3,
+				order = 16,
 				get = function()
 					local c = ZSBT.db.profile.incoming.critHealing
 					local col = c and c.color
@@ -7834,7 +7975,7 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Sticky Crit Heals (slightly bigger + longer)"],
 				desc  = L["Makes incoming critical heals feel more impactful by slightly increasing size and on-screen duration."],
 				width = "full",
-				order = 15.4,
+				order = 23,
 				get   = function()
 					local c = ZSBT.db.profile.incoming.critHealing
 					return c == nil or c.sticky ~= false
@@ -7849,10 +7990,11 @@ function ZSBT.BuildTab_Incoming()
 				name  = L["Sticky Jiggle (shake)"],
 				desc  = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
 				width = "full",
-				order = 15.401,
+				order = 24,
 				hidden = function()
 					local c = ZSBT.db.profile.incoming.critHealing
-					return not (c == nil or c.sticky ~= false)
+					if not (c == nil or c.sticky ~= false) then return true end
+					return critBucketAnim("incoming", "heal") ~= "Pow"
 				end,
 				get   = function()
 					local c = ZSBT.db.profile.incoming.critHealing
@@ -7868,7 +8010,7 @@ function ZSBT.BuildTab_Incoming()
 				name = L["Play a Sound on Incoming Crit Heals"],
 				desc = L["Plays a sound when you receive a critical heal."],
 				width = "full",
-				order = 15.5,
+				order = 51,
 				get = function()
 					local c = ZSBT.db.profile.incoming.critHealing
 					return c and c.soundEnabled == true
@@ -7882,7 +8024,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "select",
 				name = L["Crit Heal Sound"],
 				desc = L["Sound to play when an incoming crit heal triggers."],
-				order = 15.6,
+				order = 52,
 				values = function() return (ZSBT.BuildSoundDropdown and ZSBT.BuildSoundDropdown()) or { ["None"] = L["None"] } end,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critHealing
@@ -7900,7 +8042,7 @@ function ZSBT.BuildTab_Incoming()
 			critHealingSoundTest = {
 				type = "execute",
 				name = L["Test Crit Heal Sound"],
-				order = 15.7,
+				order = 53,
 				disabled = function()
 					local c = ZSBT.db.profile.incoming.critHealing
 					return not (c and c.soundEnabled == true)
@@ -7916,7 +8058,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "range",
 				name = L["Minimum Crit Heal Amount (sound)"],
 				desc = L["Only play the crit sound when the crit amount is at or above this value. In instances, the exact amount may be unavailable."],
-				order = 15.8,
+				order = 54,
 				min = 0,
 				max = 999999,
 				softMax = 250000,
@@ -7938,7 +8080,7 @@ function ZSBT.BuildTab_Incoming()
 				type = "select",
 				name = L["Instances: When amount is unavailable (heals)"],
 				desc = L["In dungeons/raids, crit amounts can be protected/secret. Choose how crit sounds behave when the amount can't be safely compared."],
-				order = 15.9,
+				order = 55,
 				values = function()
 					return {
 						["Any Crit"] = L["Any Crit"],
@@ -8250,13 +8392,13 @@ function ZSBT.BuildTab_Outgoing()
 			headerCritsSplitDamage = {
 				type  = "header",
 				name  = L["Outgoing Crit Damage"],
-				order = 8.41,
+				order = 5,
 			},
 			outgoingCritDamageFontEnabled = {
 				type  = "toggle",
 				name  = L["Override Crit Font (Outgoing Crit Damage)"],
 				desc  = L["If enabled, outgoing critical damage uses this crit font instead of the Global Crit Font."],
-				order = 8.415,
+				order = 10,
 				width = "full",
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
@@ -8273,7 +8415,7 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Font Face"],
 				desc   = L["Font used for outgoing critical damage."],
-				order  = 8.416,
+				order = 11,
 				values = function() return ZSBT.BuildFontDropdown() end,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
@@ -8302,17 +8444,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Crit Font Size"],
 				desc  = L["Font size for outgoing critical damage text."],
-				order = 8.417,
+				order = 13,
 				min   = ZSBT.FONT_SIZE_MIN,
 				max   = 48,
 				step  = 1,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return type(cf) == "table" and cf.useScale == true
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
@@ -8329,16 +8467,8 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "toggle",
 				name  = L["Use Crit Scale (instead of fixed size)"],
 				desc  = L["When enabled, crit size is derived from your normal font size using Crit Scale."],
-				order = 8.418,
+				order = 12,
 				width = "full",
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
 					return cf and cf.useScale == true
@@ -8354,20 +8484,9 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Animation"],
 				desc   = L["Choose how crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
-				order  = 8.419,
+				order = 25,
 				values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				get    = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (cf and (cf.anim == "Area" or cf.anim == "Pow" or cf.anim == "Slam" or cf.anim == "Shockwave" or cf.anim == "Ignite" or cf.anim == "Chromatic" or cf.anim == "Stomp" or cf.anim == "ScreenPunch" or cf.anim == "Shatter" or cf.anim == "Afterimage" or cf.anim == "Rumble")) and cf.anim or "Pow"
-				end,
+				get    = function() return critBucketAnim("outgoing", "damage") end,
 				set    = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
 					ZSBT.db.profile.outgoing.critDamage.critFont = ZSBT.db.profile.outgoing.critDamage.critFont or {}
@@ -8378,16 +8497,9 @@ function ZSBT.BuildTab_Outgoing()
 			critImpactFxHeader = {
 				type   = "header",
 				name   = L["Impact FX"],
-				order  = 8.4195,
+				order = 34,
 				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("outgoing", "damage")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 			},
@@ -8395,17 +8507,10 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "toggle",
 				name  = L["Impact FX (Crack + Flash)"],
 				desc  = L["Outgoing crits pop a screen-crack or splatter decal and flash at the moment of impact."],
-				order = 8.41955,
+				order = 35,
 				width = "full",
 				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("outgoing", "damage")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
@@ -8422,19 +8527,12 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Impact FX Style"],
 				desc   = L["Which decal appears at the moment of impact."],
-				order  = 8.4196,
-				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				order = 36,
 				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("outgoing", "damage")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
 				disabled = function()
 					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
 				end,
@@ -8450,20 +8548,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Impact FX Scale"],
 				desc  = L["Size of the decal relative to the crit text."],
-				order = 8.41965, min = 0.5, max = 3.0, step = 0.05,
-				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 37, min = 0.5, max = 3.0, step = 0.05,
 				disabled = function()
 					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxScale or 1.0
@@ -8477,20 +8568,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Impact FX Duration"],
 				desc  = L["How long the decal lingers before fading out."],
-				order = 8.41967, min = 0.3, max = 3.0, step = 0.1,
-				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 38, min = 0.3, max = 3.0, step = 0.1,
 				disabled = function()
 					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxDur or 1.3
@@ -8504,20 +8588,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Impact FX Opacity"],
 				desc  = L["Peak darkness of the decal."],
-				order = 8.41969, min = 0.1, max = 1.0, step = 0.05,
-				hidden = function()
-					local cd = ZSBT.db.profile.outgoing.critDamage
-					local cf = cd and cd.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 39, min = 0.1, max = 1.0, step = 0.05,
 				disabled = function()
 					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "damage")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFxAlpha or 0.95
@@ -8530,21 +8607,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageShockwaveIntensity = {
 				type  = "range",
 				name  = L["Shockwave Intensity"],
-				order = 8.4197,
+				order = 26,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shockwave")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Shockwave" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.shockwaveIntensity) == "number") and cf.shockwaveIntensity or 1.0
+					if type(cf) == "table" and type(cf.shockwaveIntensity) == "number" then return cf.shockwaveIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shockwaveIntensity) == "number") and gf.shockwaveIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8556,21 +8628,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageIgniteIntensity = {
 				type  = "range",
 				name  = L["Ignite Intensity"],
-				order = 8.4198,
+				order = 27,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Ignite")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Ignite" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.igniteIntensity) == "number") and cf.igniteIntensity or 1.0
+					if type(cf) == "table" and type(cf.igniteIntensity) == "number" then return cf.igniteIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.igniteIntensity) == "number") and gf.igniteIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8582,21 +8649,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageChromaticIntensity = {
 				type  = "range",
 				name  = L["Chromatic Intensity"],
-				order = 8.4199,
+				order = 28,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Chromatic")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Chromatic" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.chromaticIntensity) == "number") and cf.chromaticIntensity or 1.0
+					if type(cf) == "table" and type(cf.chromaticIntensity) == "number" then return cf.chromaticIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.chromaticIntensity) == "number") and gf.chromaticIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8608,21 +8670,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageStompIntensity = {
 				type  = "range",
 				name  = L["Stomp Intensity"],
-				order = 8.4200,
+				order = 29,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Stomp")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Stomp" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.stompIntensity) == "number") and cf.stompIntensity or 1.0
+					if type(cf) == "table" and type(cf.stompIntensity) == "number" then return cf.stompIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.stompIntensity) == "number") and gf.stompIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8634,21 +8691,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageScreenPunchIntensity = {
 				type  = "range",
 				name  = L["ScreenPunch Intensity"],
-				order = 8.4201,
+				order = 30,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "ScreenPunch")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "ScreenPunch" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.screenPunchIntensity) == "number") and cf.screenPunchIntensity or 1.0
+					if type(cf) == "table" and type(cf.screenPunchIntensity) == "number" then return cf.screenPunchIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.screenPunchIntensity) == "number") and gf.screenPunchIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8660,21 +8712,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageShatterIntensity = {
 				type  = "range",
 				name  = L["Shatter Intensity"],
-				order = 8.4202,
+				order = 31,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shatter")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Shatter" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.shatterIntensity) == "number") and cf.shatterIntensity or 1.0
+					if type(cf) == "table" and type(cf.shatterIntensity) == "number" then return cf.shatterIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shatterIntensity) == "number") and gf.shatterIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8686,21 +8733,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageAfterimageIntensity = {
 				type  = "range",
 				name  = L["Afterimage Intensity"],
-				order = 8.4203,
+				order = 32,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Afterimage")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Afterimage" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.afterimageIntensity) == "number") and cf.afterimageIntensity or 1.0
+					if type(cf) == "table" and type(cf.afterimageIntensity) == "number" then return cf.afterimageIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.afterimageIntensity) == "number") and gf.afterimageIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8712,21 +8754,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritDamageRumbleIntensity = {
 				type  = "range",
 				name  = L["Rumble Intensity"],
-				order = 8.4204,
+				order = 33,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Rumble")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "damage") ~= "Rumble" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return (type(cf) == "table" and type(cf.rumbleIntensity) == "number") and cf.rumbleIntensity or 1.0
+					if type(cf) == "table" and type(cf.rumbleIntensity) == "number" then return cf.rumbleIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.rumbleIntensity) == "number") and gf.rumbleIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8739,16 +8776,8 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Outline"],
 				desc   = L["Outline style for outgoing critical damage text."],
-				order  = 8.42,
+				order = 15,
 				values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get    = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
 					return (cf and cf.outline) or "Thick"
@@ -8764,17 +8793,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Crit Scale"],
 				desc  = L["Scale multiplier vs normal font size."],
-				order = 8.421,
+				order = 14,
 				min   = 1.0,
 				max   = 3.0,
 				step  = 0.1,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or not (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return not (type(cf) == "table" and cf.useScale == true)
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.critFont
@@ -8791,7 +8816,7 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "color",
 				name  = L["Crit Damage Color"],
 				desc  = L["Color for outgoing critical damage."],
-				order = 8.4215,
+				order = 16,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
 					return c and c.useSchoolColors == true
@@ -8812,7 +8837,7 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Inherit Damage School Colors"],
 				desc  = L["Color outgoing critical damage by damage school (Fire, Shadow, etc.) instead of the fixed crit color."],
 				width = "full",
-				order = 8.4216,
+				order = 17,
 				disabled = function()
 					local cap = ZSBT.GetUnitCombatCapabilities
 					if type(cap) ~= "function" then return false end
@@ -8834,7 +8859,7 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Route Outgoing Crit Damage to a Different Scroll Area"],
 				desc  = L["If enabled, outgoing critical damage uses the crit scroll area below."],
 				width = "full",
-				order = 8.422,
+				order = 21,
 				get   = function() return ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.enabled == true end,
 				set   = function(_, v)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
@@ -8845,7 +8870,7 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Damage Scroll Area"],
 				desc   = L["Scroll area to use for outgoing critical damage when routing is enabled."],
-				order  = 8.43,
+				order = 22,
 				values = function() return ZSBT.GetScrollAreaNames() end,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
@@ -8865,7 +8890,7 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Sticky Crit Damage (slightly bigger + longer)"],
 				desc  = L["Makes outgoing critical damage feel more impactful by slightly increasing size and on-screen duration."],
 				width = "full",
-				order = 8.45,
+				order = 23,
 				get   = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
 					return c == nil or c.sticky ~= false
@@ -8880,10 +8905,11 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Sticky Jiggle (shake)"],
 				desc  = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
 				width = "full",
-				order = 8.451,
+				order = 24,
 				hidden = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
-					return not (c == nil or c.sticky ~= false)
+					if not (c == nil or c.sticky ~= false) then return true end
+					return critBucketAnim("outgoing", "damage") ~= "Pow"
 				end,
 				get   = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
@@ -8899,7 +8925,7 @@ function ZSBT.BuildTab_Outgoing()
 				name = L["Play a Sound on Outgoing Crit Damage"],
 				desc = L["Plays a sound when you land a critical hit."],
 				width = "full",
-				order = 8.46,
+				order = 51,
 				get = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
 					return c and c.soundEnabled == true
@@ -8913,7 +8939,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "select",
 				name = L["Crit Damage Sound"],
 				desc = L["Sound to play when an outgoing crit damage triggers."],
-				order = 8.47,
+				order = 52,
 				values = function() return (ZSBT.BuildSoundDropdown and ZSBT.BuildSoundDropdown()) or { ["None"] = L["None"] } end,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
@@ -8931,7 +8957,7 @@ function ZSBT.BuildTab_Outgoing()
 			critDamageSoundTest = {
 				type = "execute",
 				name = L["Test Crit Damage Sound"],
-				order = 8.48,
+				order = 53,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
 					return not (c and c.soundEnabled == true)
@@ -8947,7 +8973,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "range",
 				name = L["Minimum Crit Damage Amount (sound)"],
 				desc = L["Only play the crit sound when the crit amount is at or above this value. In instances, the exact amount may be unavailable."],
-				order = 8.49,
+				order = 54,
 				min = 0,
 				max = 999999,
 				softMax = 250000,
@@ -8969,7 +8995,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "select",
 				name = L["Instances: When amount is unavailable (damage)"],
 				desc = L["In dungeons/raids, crit amounts can be protected/secret. Choose how crit sounds behave when the amount can't be safely compared."],
-				order = 8.5,
+				order = 55,
 				values = function()
 					return {
 						["Any Crit"] = L["Any Crit"],
@@ -9044,13 +9070,13 @@ function ZSBT.BuildTab_Outgoing()
 			headerCritsSplitHealing = {
 				type  = "header",
 				name  = L["Outgoing Crit Heals"],
-				order = 15,
+				order = 5,
 			},
 			outgoingCritHealingFontEnabled = {
 				type  = "toggle",
 				name  = L["Override Crit Font (Outgoing Crit Heals)"],
 				desc  = L["If enabled, outgoing critical heals use this crit font instead of the Global Crit Font."],
-				order = 15.01,
+				order = 10,
 				width = "full",
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
@@ -9067,7 +9093,7 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "toggle",
 				name  = L["Crit Heal Sparkle"],
 				desc  = L["Adds a shimmering star sparkle around outgoing critical heals."],
-				order = 15.04,
+				order = 40,
 				width = "full",
 				get   = function()
 					local ch = ZSBT.db.profile.outgoing.critHealing
@@ -9083,7 +9109,7 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Font Face"],
 				desc   = L["Font used for outgoing critical heals."],
-				order  = 15.02,
+				order = 11,
 				values = function() return ZSBT.BuildFontDropdown() end,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
@@ -9112,17 +9138,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Crit Font Size"],
 				desc  = L["Font size for outgoing critical heal text."],
-				order = 15.03,
+				order = 13,
 				min   = ZSBT.FONT_SIZE_MIN,
 				max   = 48,
 				step  = 1,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return type(cf) == "table" and cf.useScale == true
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
@@ -9139,16 +9161,8 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "toggle",
 				name  = L["Use Crit Scale (instead of fixed size)"],
 				desc  = L["When enabled, crit size is derived from your normal font size using Crit Scale."],
-				order = 15.035,
+				order = 12,
 				width = "full",
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
 					return cf and cf.useScale == true
@@ -9164,20 +9178,9 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Animation"],
 				desc   = L["Choose how crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
-				order  = 15.04,
+				order = 25,
 				values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				get    = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (cf and (cf.anim == "Area" or cf.anim == "Pow" or cf.anim == "Slam" or cf.anim == "Shockwave" or cf.anim == "Ignite" or cf.anim == "Chromatic" or cf.anim == "Stomp" or cf.anim == "ScreenPunch" or cf.anim == "Shatter" or cf.anim == "Afterimage" or cf.anim == "Rumble")) and cf.anim or "Pow"
-				end,
+				get    = function() return critBucketAnim("outgoing", "heal") end,
 				set    = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
 					ZSBT.db.profile.outgoing.critHealing.critFont = ZSBT.db.profile.outgoing.critHealing.critFont or {}
@@ -9188,21 +9191,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingShockwaveIntensity = {
 				type  = "range",
 				name  = L["Shockwave Intensity"],
-				order = 15.041,
+				order = 26,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shockwave")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Shockwave" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.shockwaveIntensity) == "number") and cf.shockwaveIntensity or 1.0
+					if type(cf) == "table" and type(cf.shockwaveIntensity) == "number" then return cf.shockwaveIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shockwaveIntensity) == "number") and gf.shockwaveIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9214,21 +9212,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingIgniteIntensity = {
 				type  = "range",
 				name  = L["Ignite Intensity"],
-				order = 15.042,
+				order = 27,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Ignite")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Ignite" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.igniteIntensity) == "number") and cf.igniteIntensity or 1.0
+					if type(cf) == "table" and type(cf.igniteIntensity) == "number" then return cf.igniteIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.igniteIntensity) == "number") and gf.igniteIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9240,21 +9233,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingChromaticIntensity = {
 				type  = "range",
 				name  = L["Chromatic Intensity"],
-				order = 15.043,
+				order = 28,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Chromatic")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Chromatic" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.chromaticIntensity) == "number") and cf.chromaticIntensity or 1.0
+					if type(cf) == "table" and type(cf.chromaticIntensity) == "number" then return cf.chromaticIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.chromaticIntensity) == "number") and gf.chromaticIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9266,21 +9254,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingStompIntensity = {
 				type  = "range",
 				name  = L["Stomp Intensity"],
-				order = 15.044,
+				order = 29,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Stomp")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Stomp" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.stompIntensity) == "number") and cf.stompIntensity or 1.0
+					if type(cf) == "table" and type(cf.stompIntensity) == "number" then return cf.stompIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.stompIntensity) == "number") and gf.stompIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9292,21 +9275,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingScreenPunchIntensity = {
 				type  = "range",
 				name  = L["ScreenPunch Intensity"],
-				order = 15.0441,
+				order = 30,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "ScreenPunch")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "ScreenPunch" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.screenPunchIntensity) == "number") and cf.screenPunchIntensity or 1.0
+					if type(cf) == "table" and type(cf.screenPunchIntensity) == "number" then return cf.screenPunchIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.screenPunchIntensity) == "number") and gf.screenPunchIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9318,21 +9296,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingShatterIntensity = {
 				type  = "range",
 				name  = L["Shatter Intensity"],
-				order = 15.0442,
+				order = 31,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shatter")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Shatter" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.shatterIntensity) == "number") and cf.shatterIntensity or 1.0
+					if type(cf) == "table" and type(cf.shatterIntensity) == "number" then return cf.shatterIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shatterIntensity) == "number") and gf.shatterIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9344,21 +9317,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingAfterimageIntensity = {
 				type  = "range",
 				name  = L["Afterimage Intensity"],
-				order = 15.0443,
+				order = 32,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Afterimage")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Afterimage" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.afterimageIntensity) == "number") and cf.afterimageIntensity or 1.0
+					if type(cf) == "table" and type(cf.afterimageIntensity) == "number" then return cf.afterimageIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.afterimageIntensity) == "number") and gf.afterimageIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9370,21 +9338,16 @@ function ZSBT.BuildTab_Outgoing()
 			outgoingCritHealingRumbleIntensity = {
 				type  = "range",
 				name  = L["Rumble Intensity"],
-				order = 15.0444,
+				order = 33,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Rumble")
-				end,
+				hidden = function() return critBucketAnim("outgoing", "heal") ~= "Rumble" end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return (type(cf) == "table" and type(cf.rumbleIntensity) == "number") and cf.rumbleIntensity or 1.0
+					if type(cf) == "table" and type(cf.rumbleIntensity) == "number" then return cf.rumbleIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.rumbleIntensity) == "number") and gf.rumbleIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9397,16 +9360,8 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Outline"],
 				desc   = L["Outline style for outgoing critical heal text."],
-				order  = 15.05,
+				order = 15,
 				values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
-				disabled = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get    = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
 					return (cf and cf.outline) or "Thick"
@@ -9422,17 +9377,13 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "range",
 				name  = L["Crit Scale"],
 				desc  = L["Scale multiplier vs normal font size."],
-				order = 15.06,
+				order = 14,
 				min   = 1.0,
 				max   = 3.0,
 				step  = 0.1,
 				disabled = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or not (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return not (type(cf) == "table" and cf.useScale == true)
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.critFont
@@ -9449,7 +9400,7 @@ function ZSBT.BuildTab_Outgoing()
 				type  = "color",
 				name  = L["Crit Heal Color"],
 				desc  = L["Color for outgoing critical heals."],
-				order = 15.061,
+				order = 16,
 				get = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
 					local col = c and c.color
@@ -9466,7 +9417,7 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Route Outgoing Crit Heals to a Different Scroll Area"],
 				desc  = L["If enabled, outgoing critical heals use the crit scroll area below."],
 				width = "full",
-				order = 15.1,
+				order = 21,
 				get   = function() return ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.enabled == true end,
 				set   = function(_, v)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
@@ -9477,7 +9428,7 @@ function ZSBT.BuildTab_Outgoing()
 				type   = "select",
 				name   = L["Crit Heal Scroll Area"],
 				desc   = L["Scroll area to use for outgoing critical heals when routing is enabled."],
-				order  = 15.2,
+				order = 22,
 				values = function() return ZSBT.GetScrollAreaNames() end,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
@@ -9497,7 +9448,7 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Sticky Crit Heals (slightly bigger + longer)"],
 				desc  = L["Makes outgoing critical heals feel more impactful by slightly increasing size and on-screen duration."],
 				width = "full",
-				order = 15.4,
+				order = 23,
 				get   = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
 					return c == nil or c.sticky ~= false
@@ -9512,10 +9463,11 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Sticky Jiggle (shake)"],
 				desc  = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
 				width = "full",
-				order = 15.401,
+				order = 24,
 				hidden = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
-					return not (c == nil or c.sticky ~= false)
+					if not (c == nil or c.sticky ~= false) then return true end
+					return critBucketAnim("outgoing", "heal") ~= "Pow"
 				end,
 				get   = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
@@ -9531,7 +9483,7 @@ function ZSBT.BuildTab_Outgoing()
 				name = L["Play a Sound on Outgoing Crit Heals"],
 				desc = L["Plays a sound when you land a critical heal."],
 				width = "full",
-				order = 15.5,
+				order = 51,
 				get = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
 					return c and c.soundEnabled == true
@@ -9545,7 +9497,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "select",
 				name = L["Crit Heal Sound"],
 				desc = L["Sound to play when an outgoing crit heal triggers."],
-				order = 15.6,
+				order = 52,
 				values = function() return (ZSBT.BuildSoundDropdown and ZSBT.BuildSoundDropdown()) or { ["None"] = L["None"] } end,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
@@ -9563,7 +9515,7 @@ function ZSBT.BuildTab_Outgoing()
 			critHealingSoundTest = {
 				type = "execute",
 				name = L["Test Crit Heal Sound"],
-				order = 15.7,
+				order = 53,
 				disabled = function()
 					local c = ZSBT.db.profile.outgoing.critHealing
 					return not (c and c.soundEnabled == true)
@@ -9579,7 +9531,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "range",
 				name = L["Minimum Crit Heal Amount (sound)"],
 				desc = L["Only play the crit sound when the crit amount is at or above this value. In instances, the exact amount may be unavailable."],
-				order = 15.8,
+				order = 54,
 				min = 0,
 				max = 999999,
 				softMax = 250000,
@@ -9601,7 +9553,7 @@ function ZSBT.BuildTab_Outgoing()
 				type = "select",
 				name = L["Instances: When amount is unavailable (heals)"],
 				desc = L["In dungeons/raids, crit amounts can be protected/secret. Choose how crit sounds behave when the amount can't be safely compared."],
-				order = 15.9,
+				order = 55,
 				values = function()
 					return {
 						["Any Crit"] = L["Any Crit"],
@@ -9783,7 +9735,7 @@ function ZSBT.BuildTab_Pets()
 				type  = "color",
 				name  = L["Outgoing Pet Crit Color"],
 				desc  = L["Color for outgoing pet damage crits."],
-				order = 5.3,
+				order = 16,
 				disabled = function()
 					if ZSBT.db.profile.pets.enabled ~= true then return true end
 					local c = ZSBT.db.profile.pets.critDamage
@@ -9804,7 +9756,7 @@ function ZSBT.BuildTab_Pets()
 				type  = "toggle",
 				name  = L["Inherit Damage School Colors"],
 				desc  = L["Color outgoing pet damage crits by damage school (Fire, Shadow, etc.) instead of the fixed crit color."],
-				order = 5.35,
+				order = 17,
 				width = "full",
 				disabled = function() return ZSBT.db.profile.pets.enabled ~= true end,
 				get   = function()
@@ -9842,14 +9794,14 @@ function ZSBT.BuildTab_Pets()
 			headerPetCrits = {
 				type  = "header",
 				name  = L["Outgoing Pet Crits"],
-				order = 7.4,
+				order = 5,
 			},
 			petCritDamageEnabled = {
 				type  = "toggle",
 				name  = L["Route Outgoing Pet Crits to a Different Scroll Area"],
 				desc  = L["If enabled, outgoing pet crits use the crit scroll area below."],
 				width = "full",
-				order = 7.41,
+				order = 21,
 				get   = function()
 					local c = ZSBT.db.profile.pets.critDamage
 					return c and c.enabled == true
@@ -9863,7 +9815,7 @@ function ZSBT.BuildTab_Pets()
 				type   = "select",
 				name   = L["Pet Crit Scroll Area"],
 				desc   = L["Scroll area to use for outgoing pet crits when routing is enabled."],
-				order  = 7.42,
+				order = 22,
 				values = function() return ZSBT.GetScrollAreaNames() end,
 				disabled = function()
 					local c = ZSBT.db.profile.pets.critDamage
@@ -9883,7 +9835,7 @@ function ZSBT.BuildTab_Pets()
 				name  = L["Sticky Pet Crits (slightly bigger + longer)"],
 				desc  = L["Makes outgoing pet crits feel more impactful by slightly increasing size and on-screen duration."],
 				width = "full",
-				order = 7.43,
+				order = 23,
 				get   = function()
 					local c = ZSBT.db.profile.pets.critDamage
 					return c == nil or c.sticky ~= false
@@ -9898,10 +9850,11 @@ function ZSBT.BuildTab_Pets()
 				name  = L["Sticky Jiggle (shake)"],
 				desc  = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
 				width = "full",
-				order = 7.44,
+				order = 24,
 				hidden = function()
 					local c = ZSBT.db.profile.pets.critDamage
-					return not (c == nil or c.sticky ~= false)
+					if not (c == nil or c.sticky ~= false) then return true end
+					return critBucketAnim("pets", "pet") ~= "Pow"
 				end,
 				get   = function()
 					local c = ZSBT.db.profile.pets.critDamage
@@ -9916,7 +9869,7 @@ function ZSBT.BuildTab_Pets()
 				type  = "toggle",
 				name  = L["Override Crit Font (Outgoing Pet Crits)"],
 				desc  = L["If enabled, outgoing pet crits use this crit font instead of the Global Crit Font."],
-				order = 7.45,
+				order = 10,
 				width = "full",
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
@@ -9933,7 +9886,7 @@ function ZSBT.BuildTab_Pets()
 				type   = "select",
 				name   = L["Crit Font Face"],
 				desc   = L["Font used for outgoing pet crits."],
-				order  = 7.46,
+				order = 11,
 				values = function() return ZSBT.BuildFontDropdown() end,
 				disabled = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
@@ -9962,17 +9915,13 @@ function ZSBT.BuildTab_Pets()
 				type  = "range",
 				name  = L["Crit Font Size"],
 				desc  = L["Font size for outgoing pet crit text."],
-				order = 7.47,
+				order = 13,
 				min   = ZSBT.FONT_SIZE_MIN,
 				max   = 48,
 				step  = 1,
 				disabled = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return type(cf) == "table" and cf.useScale == true
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
@@ -9989,16 +9938,8 @@ function ZSBT.BuildTab_Pets()
 				type  = "toggle",
 				name  = L["Use Crit Scale (instead of fixed size)"],
 				desc  = L["When enabled, pet crit size is derived from your normal font size using Crit Scale."],
-				order = 7.48,
+				order = 12,
 				width = "full",
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
 					return cf and cf.useScale == true
@@ -10014,20 +9955,9 @@ function ZSBT.BuildTab_Pets()
 				type   = "select",
 				name   = L["Crit Animation"],
 				desc   = L["Choose how pet crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
-				order  = 7.49,
+				order = 25,
 				values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				get    = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (cf and (cf.anim == "Area" or cf.anim == "Pow" or cf.anim == "Slam" or cf.anim == "Shockwave" or cf.anim == "Ignite" or cf.anim == "Chromatic" or cf.anim == "Stomp" or cf.anim == "ScreenPunch" or cf.anim == "Shatter" or cf.anim == "Afterimage" or cf.anim == "Rumble")) and cf.anim or "Pow"
-				end,
+				get    = function() return critBucketAnim("pets", "pet") end,
 				set    = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
 					ZSBT.db.profile.pets.critDamage.critFont = ZSBT.db.profile.pets.critDamage.critFont or {}
@@ -10038,16 +9968,9 @@ function ZSBT.BuildTab_Pets()
 			petCritImpactFxHeader = {
 				type   = "header",
 				name   = L["Impact FX"],
-				order  = 7.492,
+				order = 34,
 				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("pets", "pet")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 			},
@@ -10055,17 +9978,10 @@ function ZSBT.BuildTab_Pets()
 				type  = "toggle",
 				name  = L["Impact FX (Crack + Flash)"],
 				desc  = L["Outgoing pet crits pop a screen-crack or splatter decal and flash at the moment of impact."],
-				order = 7.493,
+				order = 35,
 				width = "full",
 				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("pets", "pet")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
@@ -10082,19 +9998,12 @@ function ZSBT.BuildTab_Pets()
 				type   = "select",
 				name   = L["Impact FX Style"],
 				desc   = L["Which decal appears at the moment of impact."],
-				order  = 7.494,
-				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				order = 36,
 				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
+					local a = critBucketAnim("pets", "pet")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
 				disabled = function()
 					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
 				end,
@@ -10110,20 +10019,13 @@ function ZSBT.BuildTab_Pets()
 				type  = "range",
 				name  = L["Impact FX Scale"],
 				desc  = L["Size of the decal relative to the crit text."],
-				order = 7.495, min = 0.5, max = 3.0, step = 0.05,
-				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 37, min = 0.5, max = 3.0, step = 0.05,
 				disabled = function()
 					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("pets", "pet")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxScale or 1.0
@@ -10137,20 +10039,13 @@ function ZSBT.BuildTab_Pets()
 				type  = "range",
 				name  = L["Impact FX Duration"],
 				desc  = L["How long the decal lingers before fading out."],
-				order = 7.496, min = 0.3, max = 3.0, step = 0.1,
-				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 38, min = 0.3, max = 3.0, step = 0.1,
 				disabled = function()
 					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("pets", "pet")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxDur or 1.3
@@ -10164,20 +10059,13 @@ function ZSBT.BuildTab_Pets()
 				type  = "range",
 				name  = L["Impact FX Opacity"],
 				desc  = L["Peak darkness of the decal."],
-				order = 7.497, min = 0.1, max = 1.0, step = 0.05,
-				hidden = function()
-					local pc = ZSBT.db.profile.pets.critDamage
-					local cf = pc and pc.critFont
-					local a = (type(cf) == "table" and cf.enabled == true) and cf.anim or nil
-					if a == nil then
-						local gf = ZSBT.db.profile.general.critFont
-						a = gf and gf.anim
-					end
-					if a == "Glow" or a == nil then a = "Pow" end
-					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
-				end,
+				order = 39, min = 0.1, max = 1.0, step = 0.05,
 				disabled = function()
 					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
+				end,
+				hidden = function()
+					local a = critBucketAnim("pets", "pet")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
 				get   = function()
 					return ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFxAlpha or 0.95
@@ -10191,16 +10079,8 @@ function ZSBT.BuildTab_Pets()
 				type   = "select",
 				name   = L["Crit Outline"],
 				desc   = L["Outline style for outgoing pet crit text."],
-				order  = 7.5,
+				order = 15,
 				values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
 				get    = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
 					return (cf and cf.outline) or "Thick"
@@ -10216,17 +10096,13 @@ function ZSBT.BuildTab_Pets()
 				type  = "range",
 				name  = L["Crit Scale"],
 				desc  = L["Scale multiplier vs normal font size."],
-				order = 7.51,
+				order = 14,
 				min   = 1.0,
 				max   = 3.0,
 				step  = 0.1,
 				disabled = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true) or not (cf and cf.useScale == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
+					return not (type(cf) == "table" and cf.useScale == true)
 				end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
@@ -10243,21 +10119,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageShockwaveIntensity = {
 				type  = "range",
 				name  = L["Shockwave Intensity"],
-				order = 7.52,
+				order = 26,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shockwave")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Shockwave" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.shockwaveIntensity) == "number") and cf.shockwaveIntensity or 1.0
+					if type(cf) == "table" and type(cf.shockwaveIntensity) == "number" then return cf.shockwaveIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shockwaveIntensity) == "number") and gf.shockwaveIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10269,21 +10140,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageIgniteIntensity = {
 				type  = "range",
 				name  = L["Ignite Intensity"],
-				order = 7.53,
+				order = 27,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Ignite")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Ignite" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.igniteIntensity) == "number") and cf.igniteIntensity or 1.0
+					if type(cf) == "table" and type(cf.igniteIntensity) == "number" then return cf.igniteIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.igniteIntensity) == "number") and gf.igniteIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10295,21 +10161,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageChromaticIntensity = {
 				type  = "range",
 				name  = L["Chromatic Intensity"],
-				order = 7.54,
+				order = 28,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Chromatic")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Chromatic" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.chromaticIntensity) == "number") and cf.chromaticIntensity or 1.0
+					if type(cf) == "table" and type(cf.chromaticIntensity) == "number" then return cf.chromaticIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.chromaticIntensity) == "number") and gf.chromaticIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10321,21 +10182,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageStompIntensity = {
 				type  = "range",
 				name  = L["Stomp Intensity"],
-				order = 7.55,
+				order = 29,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Stomp")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Stomp" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.stompIntensity) == "number") and cf.stompIntensity or 1.0
+					if type(cf) == "table" and type(cf.stompIntensity) == "number" then return cf.stompIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.stompIntensity) == "number") and gf.stompIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10347,21 +10203,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageScreenPunchIntensity = {
 				type  = "range",
 				name  = L["ScreenPunch Intensity"],
-				order = 7.56,
+				order = 30,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "ScreenPunch")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "ScreenPunch" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.screenPunchIntensity) == "number") and cf.screenPunchIntensity or 1.0
+					if type(cf) == "table" and type(cf.screenPunchIntensity) == "number" then return cf.screenPunchIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.screenPunchIntensity) == "number") and gf.screenPunchIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10373,21 +10224,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageShatterIntensity = {
 				type  = "range",
 				name  = L["Shatter Intensity"],
-				order = 7.57,
+				order = 31,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Shatter")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Shatter" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.shatterIntensity) == "number") and cf.shatterIntensity or 1.0
+					if type(cf) == "table" and type(cf.shatterIntensity) == "number" then return cf.shatterIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.shatterIntensity) == "number") and gf.shatterIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10399,21 +10245,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageAfterimageIntensity = {
 				type  = "range",
 				name  = L["Afterimage Intensity"],
-				order = 7.58,
+				order = 32,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Afterimage")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Afterimage" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.afterimageIntensity) == "number") and cf.afterimageIntensity or 1.0
+					if type(cf) == "table" and type(cf.afterimageIntensity) == "number" then return cf.afterimageIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.afterimageIntensity) == "number") and gf.afterimageIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
@@ -10425,21 +10266,16 @@ function ZSBT.BuildTab_Pets()
 			petCritDamageRumbleIntensity = {
 				type  = "range",
 				name  = L["Rumble Intensity"],
-				order = 7.59,
+				order = 33,
 				min   = 0,
 				max   = 3.0,
 				step  = 0.1,
-				disabled = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true)
-				end,
-				hidden = function()
-					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return not (type(cf) == "table" and cf.enabled == true and cf.anim == "Rumble")
-				end,
+				hidden = function() return critBucketAnim("pets", "pet") ~= "Rumble" end,
 				get   = function()
 					local cf = ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.critFont
-					return (type(cf) == "table" and type(cf.rumbleIntensity) == "number") and cf.rumbleIntensity or 1.0
+					if type(cf) == "table" and type(cf.rumbleIntensity) == "number" then return cf.rumbleIntensity end
+					local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+					return (type(gf) == "table" and type(gf.rumbleIntensity) == "number") and gf.rumbleIntensity or 1.0
 				end,
 				set   = function(_, val)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}

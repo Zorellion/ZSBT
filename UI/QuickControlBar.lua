@@ -5,6 +5,84 @@ ZSBT.UI = ZSBT.UI or {}
 ZSBT.UI.QuickControlBar = ZSBT.UI.QuickControlBar or {}
 local QuickBar = ZSBT.UI.QuickControlBar
 
+-- Shell chrome palette — mirrors ConfigShell's COL table so the bar
+-- reads as part of the same UI.
+local COL = {
+	bg      = { 0.055, 0.065, 0.085, 0.97 },
+	sidebar = { 0.075, 0.09, 0.115, 1.0 },
+	track   = { 0.16, 0.19, 0.24, 1.0 },
+	accent  = { 1.00, 0.82, 0.00, 1.0 },
+	text    = { 0.92, 0.93, 0.95, 1.0 },
+	border  = { 0.35, 0.55, 0.35, 0.9 },
+}
+
+local function setFlat(f, color, border)
+	f:SetBackdrop({
+		bgFile = "Interface\\Buttons\\WHITE8X8",
+		edgeFile = "Interface\\Buttons\\WHITE8X8",
+		tile = true, tileSize = 8, edgeSize = 1,
+		insets = { left = 1, right = 1, top = 1, bottom = 1 },
+	})
+	f:SetBackdropColor(color[1], color[2], color[3], color[4] or 1)
+	if border then
+		f:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
+	end
+end
+
+local BTN_GAP = 4
+
+-- Bar width hugs its content — class names vary too much for a fixed
+-- size. Pure arithmetic over recorded button widths: font metrics and
+-- GetLeft/GetRight can return secret numbers under addon taint, so no
+-- layout reads happen here at all.
+local function fitBarWidth()
+	local f = QuickBar._frame
+	if not f then return end
+	local w = 8 + (QuickBar._labelW or 30) + 8
+	for i, b in ipairs(QuickBar._buttons or {}) do
+		if i > 1 then w = w + BTN_GAP end
+		w = w + (b._w or 80)
+	end
+	f:SetWidth(w + 8)
+end
+
+-- Shell-styled push button: flat bg + 1px border, gold hover edge.
+-- Width fits the label (class names vary too much for a fixed size).
+local function makeShellButton(parent, h)
+	local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+	setFlat(b, COL.sidebar, COL.track)
+	b:SetHeight(h)
+	local t = b:CreateFontString(nil, "OVERLAY")
+	t:SetFont(GameFontNormal:GetFont())
+	t:SetTextColor(COL.text[1], COL.text[2], COL.text[3], COL.text[4])
+	t:SetPoint("CENTER", 0, 0)
+	b:SetFontString(t)
+	local rawSetText = b.SetText
+	function b:SetText(s)
+		rawSetText(self, s)
+		local okW, tw = pcall(t.GetStringWidth, t)
+		if not okW or type(tw) ~= "number"
+			or (ZSBT.IsSafeNumber ~= nil and not ZSBT.IsSafeNumber(tw)) then
+			tw = 48 -- metric unreadable (secret): plain fallback width
+		end
+		b._w = math.max(44, math.ceil(tw) + 18)
+		self:SetWidth(b._w)
+		fitBarWidth()
+	end
+	b:HookScript("OnEnter", function(self) setFlat(self, COL.track, COL.accent) end)
+	b:HookScript("OnLeave", function(self) setFlat(self, COL.sidebar, COL.track) end)
+	return b
+end
+
+-- Some clients report all-caps class names (DEMON HUNTER): title-case
+-- each uppercase run. Mixed-case names pass through untouched.
+local function classDisplayName(name)
+	if type(name) ~= "string" or name:find("%l") then return name end
+	return (name:gsub("%u+", function(run)
+		return run:sub(1, 1) .. run:sub(2):lower()
+	end))
+end
+
 local function notifyConfig()
 	local reg = LibStub and LibStub("AceConfigRegistry-3.0", true)
 	if reg and reg.NotifyChange then
@@ -232,6 +310,7 @@ local function updateUnlockButtonText()
 	else
 		QuickBar._btnUnlock:SetText(L["Unlock"])
 	end
+	fitBarWidth()
 end
 
 function QuickBar:ResetPosition()
@@ -278,17 +357,10 @@ function QuickBar:Init()
 	end, "MENU")
 
 	local f = CreateFrame("Frame", "ZSBT_QuickControlBar", UIParent, "BackdropTemplate")
-	f:SetSize(280, 28)
+	f:SetSize(280, 28) -- fitBarWidth() refines this to actual content
 	f:SetFrameStrata("DIALOG")
 	f:SetFrameLevel(50)
-	f:SetBackdrop({
-		bgFile = "Interface\\Buttons\\WHITE8X8",
-		edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-		edgeSize = 12,
-		insets = { left = 2, right = 2, top = 2, bottom = 2 },
-	})
-	f:SetBackdropColor(0, 0, 0, 0.55)
-	f:SetBackdropBorderColor(0.6, 0.6, 0.6, 0.9)
+	setFlat(f, COL.bg, COL.border)
 
 	f:SetMovable(true)
 	f:EnableMouse(true)
@@ -320,9 +392,16 @@ function QuickBar:Init()
 		end
 	end)
 
-	local label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-	label:SetPoint("LEFT", f, "LEFT", 6, 0)
+	local label = f:CreateFontString(nil, "OVERLAY")
+	label:SetFont(GameFontNormal:GetFont())
+	label:SetTextColor(COL.accent[1], COL.accent[2], COL.accent[3], COL.accent[4])
+	label:SetPoint("LEFT", f, "LEFT", 8, 0)
 	label:SetText("ZSBT")
+	local okLW, lw = pcall(label.GetStringWidth, label)
+	self._labelW = (okLW and type(lw) == "number"
+		and (ZSBT.IsSafeNumber == nil or ZSBT.IsSafeNumber(lw)))
+		and math.ceil(lw) or 30
+	local buttons = {}
 	f:SetScript("OnEnter", function()
 		GameTooltip:SetOwner(f, "ANCHOR_TOP")
 		GameTooltip:SetText(L["ZSBT - Quick Control Bar"])
@@ -331,10 +410,10 @@ function QuickBar:Init()
 	end)
 	f:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 
-	local btnOutgoing = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	btnOutgoing:SetSize(80, 22)
-	btnOutgoing:SetPoint("LEFT", label, "RIGHT", 6, 0)
+	local btnOutgoing = makeShellButton(f, 22)
+	btnOutgoing:SetPoint("LEFT", label, "RIGHT", 8, 0)
 	btnOutgoing:SetText(L["Outgoing"])
+	buttons[#buttons + 1] = btnOutgoing
 	btnOutgoing:SetScript("OnClick", function()
 		showMenu(btnOutgoing, "outgoing")
 	end)
@@ -358,10 +437,10 @@ function QuickBar:Init()
 	local btnAnchor = btnOutgoing
 	if classModActive then
 		local _, className = UnitClass("player")
-		local btnClass = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-		btnClass:SetSize(80, 22)
+		local btnClass = makeShellButton(f, 22)
 		btnClass:SetPoint("LEFT", btnOutgoing, "RIGHT", 4, 0)
-		btnClass:SetText(className or L["Class"])
+		btnClass:SetText(classDisplayName(className) or L["Class"])
+		buttons[#buttons + 1] = btnClass
 		btnClass:SetScript("OnClick", function()
 			showMenu(btnClass, "class")
 		end)
@@ -375,10 +454,11 @@ function QuickBar:Init()
 		btnAnchor = btnClass
 	end
 
-	local btnUnlock = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-	btnUnlock:SetSize(60, 22)
-	btnUnlock:SetPoint("LEFT", btnAnchor, "RIGHT", 4, 0)
+	local btnUnlock = makeShellButton(f, 22)
+	btnUnlock:SetPoint("LEFT", btnAnchor, "RIGHT", BTN_GAP, 0)
 	btnUnlock:SetText(L["Unlock"])
+	buttons[#buttons + 1] = btnUnlock
+	self._buttons = buttons
 	btnUnlock:SetScript("OnClick", function()
 		if ZSBT.IsScrollAreasUnlocked and ZSBT.IsScrollAreasUnlocked() then
 			if ZSBT.HideScrollAreaFrames then
@@ -409,6 +489,7 @@ function QuickBar:Init()
 		ensurePositionDefaults(g)
 	end
 	applyPosition(f)
+	fitBarWidth()
 	updateUnlockButtonText()
 	self:RefreshVisibility()
 end
