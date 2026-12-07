@@ -6342,6 +6342,7 @@ local PET_CRIT_KEYS = {
 	petCritDamageScreenPunchIntensity=1, petCritDamageShatterIntensity=1,
 	petCritDamageAfterimageIntensity=1, petCritDamageRumbleIntensity=1,
 	petCritDamageColor=1,
+	petCritDamageSchoolColors=1,
 }
 local PET_BUCKET_KEYS = {
 	outgoing = {
@@ -8791,6 +8792,10 @@ function ZSBT.BuildTab_Outgoing()
 				name  = L["Crit Damage Color"],
 				desc  = L["Color for outgoing critical damage."],
 				order = 8.4215,
+				disabled = function()
+					local c = ZSBT.db.profile.outgoing.critDamage
+					return c and c.useSchoolColors == true
+				end,
 				get = function()
 					local c = ZSBT.db.profile.outgoing.critDamage
 					local col = c and c.color
@@ -8800,6 +8805,28 @@ function ZSBT.BuildTab_Outgoing()
 				set = function(_, r, g, b)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
 					ZSBT.db.profile.outgoing.critDamage.color = { r = r, g = g, b = b }
+				end,
+			},
+			outgoingCritDamageSchoolColors = {
+				type  = "toggle",
+				name  = L["Inherit Damage School Colors"],
+				desc  = L["Color outgoing critical damage by damage school (Fire, Shadow, etc.) instead of the fixed crit color."],
+				width = "full",
+				order = 8.4216,
+				disabled = function()
+					local cap = ZSBT.GetUnitCombatCapabilities
+					if type(cap) ~= "function" then return false end
+					local c = cap()
+					return c and c.hasSchool == false
+				end,
+				get   = function()
+					local c = ZSBT.db.profile.outgoing.critDamage
+					return c and c.useSchoolColors == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.useSchoolColors = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
 			critDamageEnabled = {
@@ -9757,7 +9784,11 @@ function ZSBT.BuildTab_Pets()
 				name  = L["Outgoing Pet Crit Color"],
 				desc  = L["Color for outgoing pet damage crits."],
 				order = 5.3,
-				disabled = function() return ZSBT.db.profile.pets.enabled ~= true end,
+				disabled = function()
+					if ZSBT.db.profile.pets.enabled ~= true then return true end
+					local c = ZSBT.db.profile.pets.critDamage
+					return c and c.useSchoolColors == true
+				end,
 				get = function()
 					local cd = ZSBT.db.profile.pets.critDamage
 					local col = (cd and cd.color) or ZSBT.db.profile.pets.outgoingCritColor
@@ -9767,6 +9798,23 @@ function ZSBT.BuildTab_Pets()
 				set = function(_, r, g, b)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
 					ZSBT.db.profile.pets.critDamage.color = { r = r, g = g, b = b }
+				end,
+			},
+			petCritDamageSchoolColors = {
+				type  = "toggle",
+				name  = L["Inherit Damage School Colors"],
+				desc  = L["Color outgoing pet damage crits by damage school (Fire, Shadow, etc.) instead of the fixed crit color."],
+				order = 5.35,
+				width = "full",
+				disabled = function() return ZSBT.db.profile.pets.enabled ~= true end,
+				get   = function()
+					local c = ZSBT.db.profile.pets.critDamage
+					return c and c.useSchoolColors == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.useSchoolColors = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
 			mergeWindowSec = {

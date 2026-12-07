@@ -1554,13 +1554,21 @@ function Engine:flushBucket()
 						-- School colors apply to pet damage too — Fel
 						-- Firebolt should burn orange, Dreadbite shadow
 						-- purple. Physical stays neutral. Pet crit color
-						-- still wins, same as the player path.
+						-- still wins, same as the player path — unless the
+						-- crit bucket opts into school colors itself.
 						if prof.outgoing and prof.outgoing.useSchoolColors then
 							color = ZSBT.SchoolColorFromMask(sample.schoolMask)
 						end
-						if sample.isCrit and type(critCol) == "table" then
-							color = { r = critCol.r or 1, g = critCol.g or 1, b = critCol.b or 0 }
-						elseif color == nil then
+						if sample.isCrit then
+							local sc = (petCrit and petCrit.useSchoolColors == true)
+								and ZSBT.SchoolColorFromMask(sample.schoolMask) or nil
+							if sc then
+								color = sc
+							elseif type(critCol) == "table" then
+								color = { r = critCol.r or 1, g = critCol.g or 1, b = critCol.b or 0 }
+							end
+						end
+						if color == nil then
 							if type(baseCol) == "table" then
 								color = { r = baseCol.r or 1, g = baseCol.g or 1, b = baseCol.b or 1 }
 							elseif sample.isCrit then

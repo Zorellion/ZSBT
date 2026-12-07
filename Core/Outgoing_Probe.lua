@@ -752,14 +752,26 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 				critConf = profOut.critDamage
 			end
 		end
-		-- Crit color: apply configured crit color whenever set (routing is optional)
+		-- Crit color: apply configured crit color whenever set (routing is
+		-- optional). critDamage.useSchoolColors inherits the damage
+		-- school's palette instead — same resolution as the base path:
+		-- physical or unresolvable school falls back to neutral white.
 		if evt.isCrit then
-			local cc = critConf and critConf.color
-			if type(cc) == "table" and type(cc.r) == "number" and type(cc.g) == "number" and type(cc.b) == "number" then
-				color = { r = cc.r, g = cc.g, b = cc.b }
+			if critConf and critConf.useSchoolColors == true then
+				if ZSBT.IsSafeNumber(evt.schoolMask) then
+					color = SchoolColorFromMask(evt.schoolMask)
+						or {r = 1.00, g = 1.00, b = 1.00}
+				else
+					color = {r = 1.00, g = 1.00, b = 1.00}
+				end
 			else
-				-- Default crit color: yellow for damage crits (overrides school)
-				color = {r = 1.00, g = 1.00, b = 0.00}
+				local cc = critConf and critConf.color
+				if type(cc) == "table" and type(cc.r) == "number" and type(cc.g) == "number" and type(cc.b) == "number" then
+					color = { r = cc.r, g = cc.g, b = cc.b }
+				else
+					-- Default crit color: yellow for damage crits (overrides school)
+					color = {r = 1.00, g = 1.00, b = 0.00}
+				end
 			end
 		end
 

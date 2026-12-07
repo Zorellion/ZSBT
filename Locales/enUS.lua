@@ -162,6 +162,7 @@ L["Coin Icons"] = true
 L["Color"] = true
 L["Color Settings"] = true
 L["Color damage by school (fire=orange, frost=blue, shadow=purple, etc.). Crits always show yellow. On modern WoW, some events may not provide reliable school information."] = true
+L["Color damage by school (fire=orange, frost=blue, shadow=purple, etc.). Crits can inherit school colors via 'Inherit Damage School Colors' under Crits. On modern WoW, some events may not provide reliable school information."] = true
 L["Color for both Interrupts and Cast Stops."] = true
 L["Color for incoming critical damage."] = true
 L["Color for incoming critical heals."] = true
@@ -170,6 +171,8 @@ L["Color for incoming damage to your pet (non-crits)."] = true
 L["Color for incoming heal crits to your pet."] = true
 L["Color for incoming heals to your pet (non-crits)."] = true
 L["Color for outgoing critical damage."] = true
+L["Color outgoing critical damage by damage school (Fire, Shadow, etc.) instead of the fixed crit color."] = true
+L["Color outgoing pet damage crits by damage school (Fire, Shadow, etc.) instead of the fixed crit color."] = true
 L["Color for outgoing critical heals."] = true
 L["Color for outgoing pet damage (non-crits)."] = true
 L["Color for outgoing pet damage crits."] = true
@@ -466,6 +469,7 @@ L["Include the spell icon in cooldown notifications."] = true
 L["Include the spell icon in this trigger notification (only when SpellID is known)."] = true
 L["Incoming"] = true
 L["Inherit (Global Crit Animation)"] = true
+L["Inherit Damage School Colors"] = true
 L["Intensity"] = true
 L["Incoming Crit Damage"] = true
 L["Incoming Crit Heals"] = true

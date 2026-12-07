@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.2.0
+
+### Added
+- **"Inherit Damage School Colors" for outgoing crit damage** — new toggle under Crits → Outgoing Crit Damage (`outgoing.critDamage.useSchoolColors`, default off): crit hits resolve the damage school's palette (honoring the Media school-color swatches) instead of the fixed crit color. Physical or unresolvable schools fall back to neutral white, matching the base school-color path; the Crit Damage Color swatch disables while the toggle is on.
+- **"Inherit Damage School Colors" for outgoing pet crits** — same option under Outgoing Pet Crits (`pets.critDamage.useSchoolColors`, default off): pet crits resolve the hit's school color when it's resolvable, falling back to the configured pet crit color then the normal pet-damage color chain.
+
 ## 4.1.10
 
 ### Fixed
