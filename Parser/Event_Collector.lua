@@ -5367,7 +5367,13 @@ function Collector:handleCombatTextUpdate(arg1)
 		local isCrit = CRIT_TYPES[arg1] or false
 		local isPeriodic = PERIODIC_TYPES[arg1] or false
 		local tNow = now()
-		self._lastCombatTextDamageAt = tNow
+		-- _lastCombatTextDamageAt must NOT stamp here: it exists so an
+		-- EMITTED combat-text hit suppresses its UNIT_COMBAT("player")
+		-- twin (INC_DROP CT_DEDUP). Stamping on arrival meant a CT event
+		-- that was itself dropped — failed outgoing attribution, failed
+		-- victim evidence — still ate the UC wound ~90ms later for the
+		-- same hit, and nothing displayed at all (observed: Forever, a
+		-- balance druid's taken Shadow Bolts all vanished this way).
 		if OutDbgLevel() >= 3 then
 			if ZSBT.Addon and ZSBT.Addon.Print and (tNow - (Collector._dbgLastCombatTextDamageAt or 0)) > 0.25 then
 				Collector._dbgLastCombatTextDamageAt = tNow
@@ -5508,12 +5514,21 @@ function Collector:handleCombatTextUpdate(arg1)
 			-- cannot lie: our health dropped, or we are actively fighting
 			-- (recent cast or outgoing wounds on our target). Standing AFK
 			-- near a dummy fight satisfies neither.
+			-- Health arms: the baseline compare only works when UNIT_COMBAT/
+			-- CT runs BEFORE the hit's UNIT_HEALTH — on clients where the
+			-- order flips, prev already holds post-hit health and the check
+			-- is structurally dead. _lastPlayerHealthDamageAt (a real
+			-- computed damage delta) and _lastPlayerHealthSecretAt (a secret
+			-- health event firing at all — the only signal secret clients
+			-- expose) are ordering-independent corroboration instead.
 			local ctOK = false
 			local hNowCT = UnitHealth and UnitHealth("player")
 			local hPrevCT = self._lastHealth and self._lastHealth["player"]
 			if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(hNowCT) and ZSBT.IsSafeNumber(hPrevCT) and hNowCT < hPrevCT then
 				ctOK = true
-			elseif (tNow - (self._lastPlayerSpellAt or 0)) <= 4
+			elseif (tNow - (self._lastPlayerHealthDamageAt or 0)) <= 1.5
+				or (tNow - (self._lastPlayerHealthSecretAt or 0)) <= 1.5
+				or (tNow - (self._lastPlayerSpellAt or 0)) <= 4
 				or (tNow - (self._lastTargetWoundAt or 0)) <= 4
 			then
 				ctOK = true
@@ -5525,6 +5540,11 @@ function Collector:handleCombatTextUpdate(arg1)
 				end
 				return
 			end
+			-- Only an emitted incoming hit suppresses the UC twin — and
+			-- only the incoming emit: a CT line claimed as OUTGOING is a
+			-- different event (our hit on a mob, not a hit on us) and must
+			-- not eat a simultaneous real wound on the player.
+			self._lastCombatTextDamageAt = tNow
 			emit("COMBAT_TEXT_DAMAGE", {
 				timestamp = tNow,
 				rawPipeId = pipeId,
@@ -5810,6 +5830,7 @@ Collector._lastCombatTextHealAt = 0
 Collector._dbgLastUnitCombatPlayerAt = 0
 Collector._dbgLastCombatTextDamageAt = 0
 Collector._lastPlayerHealthDamageAt = 0
+Collector._lastPlayerHealthSecretAt = 0
 local DEDUP_WINDOW = 0.10 -- 100ms window
 
 -- Deduplication: outgoing can be detected via UNIT_COMBAT (target) and
@@ -8705,7 +8726,11 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 		if not ZSBT.IsSafeNumber(prev) then
 			return false -- require baseline before emitting
 		end
-		return cur < prev
+		if cur < prev then return true end
+		-- Ordering hole: if the hit's UNIT_HEALTH already ran, prev holds
+		-- post-hit health and the compare can never pass — the real damage
+		-- delta it recorded is the same evidence, order-free.
+		return (H.now() - (self._lastPlayerHealthDamageAt or 0)) <= 1.0
 	end
 
 	if actionStr == "HEAL" then
@@ -8857,6 +8882,13 @@ function Collector:handleUnitHealth(unit)
 
 		-- Only emit secret event if we actually got a value (not nil)
 		if isSecretValue(health) or isSecretValue(healthMax) then
+			-- The EVENT firing is itself evidence: UNIT_HEALTH only fires
+			-- on a real health change. On secret-health clients the delta
+			-- comparison in the CT victim check can never run — this stamp
+			-- is the only readable "we just took or lost health" signal.
+			if unit == "player" then
+				self._lastPlayerHealthSecretAt = now()
+			end
 			emit("HEALTH_CHANGE_SECRET", {
 				timestamp = now(),
 				unit = unit,

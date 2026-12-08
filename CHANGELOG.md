@@ -1,5 +1,11 @@
 # Changelog
 
+## 4.2.3
+
+### Fixed
+- **Incoming hits could vanish entirely when their combat-text event was dropped** — `_lastCombatTextDamageAt` stamped on *arrival* of every damage combat-text event, before outgoing attribution and victim-evidence checks ran. A dropped CT event (unattributable, or no victim evidence) still suppressed the `UNIT_COMBAT("player")` wound for the same hit ~90ms later via `CT_DEDUP` — so the hit displayed nothing at all (observed on Forever: a druid's taken Shadow Bolts disappeared whenever victim evidence failed). The stamp now only happens at the incoming `COMBAT_TEXT_DAMAGE` emit: dropped events suppress nothing, and the UC fallback always gets its shot.
+- **Victim evidence was structurally dead when `UNIT_HEALTH` ran first** — the health-drop check compared `UnitHealth` against a baseline that the hit's own `UNIT_HEALTH` had already moved to post-damage, so it could never pass on clients with that event order. Two ordering-independent arms added: a real computed player damage delta (`_lastPlayerHealthDamageAt`, ≤1.5s) and — for secret-health clients where the compare can never run — a `UNIT_HEALTH("player")` event having fired at all (`_lastPlayerHealthSecretAt`, ≤1.5s). The same ordering hole in `playerHealthDropped()` on the UC path got the damage-delta rescue too.
+
 ## 4.2.2
 
 ### Changed
