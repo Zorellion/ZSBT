@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.4
+
+### Fixed
+- **Hide/restore Blizzard combat text now applies live in both directions, no reload** — two stacked bugs left the suppression stale mid-session: frame-registration and `CombatText_AddMessage` function captures were stored in SavedVariables, where function refs can't survive (they loaded as empty tables, so suppression silently never armed on login); and the client's own display refresh (`CombatText_UpdateDisplayedMessages`, `SHOW_COMBAT_TEXT` / `COMBAT_TEXT_SHOW_*` globals) was never invoked after our writes, so the frame kept rendering until reload. Captures moved to runtime state, era globals are written + restored, and the render kill is now `CombatText:Hide()`/`Show()` — instant on clients whose OnEvent bails on `IsVisible()`.
+- **`enableCombatText`/`enableFloatingCombatText` are never zeroed anymore** — on newer clients those switches gate the `COMBAT_TEXT_UPDATE` engine feed itself, not just Blizzard's display, so zeroing them starved ZSBT's own incoming events (the original dead-feed bug under a different shape). They now stay at 1 while we hide the render side instead.
+- **Taint error on retail when restoring combat text in combat** — `attempt to compare local 'lowestMessage' (a secret number value)` inside Blizzard's `CombatText:AddMessage`: calls that can synchronously dispatch to Blizzard frame scripts (frame `RegisterEvent`/`Show`, `SetCVar`→`CVAR_UPDATE`, `C_CombatText.SetActiveUnit` flushing pending events) ran on ZSBT's stack, where secret compares are forbidden. Every Blizzard-reaching call now runs through `securecall` (`pcall` fallback) so downstream dispatches execute untainted; restore also re-registers frames only *after* the display refresh, and `SetActiveUnit` is skipped when the watched unit is already armed.
+
 ## 4.2.3
 
 ### Fixed

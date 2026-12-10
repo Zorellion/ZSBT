@@ -625,9 +625,22 @@ end
 ------------------------------------------------------------------------
 -- CVar helpers (pcall-safe, silent on missing APIs)
 ------------------------------------------------------------------------
+-- Calls that can synchronously dispatch to Blizzard frame scripts —
+-- SetCVar (fires CVAR_UPDATE → cvar callbacks → frame registration),
+-- Frame:RegisterEvent/Show, C_CombatText.SetActiveUnit (flushes pending
+-- CT events) — must run untainted on secret-value clients. Blizzard's
+-- CombatText:AddMessage compares secret fontstring geometry; if that
+-- code executes while ZSBT is on the stack the compare errors.
+local function untaintedCall(fn, ...)
+    if type(securecall) == "function" then
+        return securecall(fn, ...)
+    end
+    return pcall(fn, ...)
+end
+
 local function trySetCVar(name, value)
     if type(SetCVar) ~= "function" then return end
-    pcall(SetCVar, name, value)
+    untaintedCall(SetCVar, name, value)
 end
 
 local function tryGetCVar(name)
@@ -902,6 +915,85 @@ local function restoreBlizzardFCTFromBackup()
     return true
 end
 
+-- Runtime (non-persisted) capture of live Blizzard combat-text plumbing.
+-- st.backup must survive sessions so restores can put the user's CVars
+-- back, but frame registrations and function references are per-session
+-- state — functions don't survive SavedVariables at all, so a persisted
+-- snapshot loads as an empty table and silently disables suppression at
+-- every login. Keep these out of db.global.
+local fctRuntime = {
+	frames = nil,        -- {[frameName] = {events = {[evt] = true}}}
+	addFns = nil,        -- {[fnName] = fn}
+	eraGlobals = nil,    -- {[globalName] = capturedValue}
+}
+
+-- Events Blizzard's CombatText frame may hold. Era registers the whole
+-- set through SHOW_COMBAT_TEXT; retail goes through CombatTextUtil's
+-- per-event registration. We snapshot exactly what is registered so a
+-- restore puts back precisely what we took down.
+local BLIZZARD_COMBATTEXT_FRAME_EVENTS = {
+	"COMBAT_TEXT_UPDATE", "UNIT_HEALTH", "UNIT_MANA", "UNIT_POWER_UPDATE",
+	"PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED",
+	"PLAYER_COMBO_POINTS", "RUNE_POWER_UPDATE",
+	"CURRENCY_DISPLAY_UPDATE", "UNIT_ENTERED_VEHICLE", "UNIT_EXITING_VEHICLE",
+}
+
+-- The client's own re-read of FCT state: era refreshes SHOW_COMBAT_TEXT
+-- registration and per-type show flags here; retail refreshes show
+-- flags and the watched unit. Harmless where it doesn't exist, and
+-- required for our SetCVar writes to take effect without a reload.
+local function refreshBlizzardCombatText()
+	if type(CombatText_UpdateDisplayedMessages) == "function" then
+		untaintedCall(CombatText_UpdateDisplayedMessages)
+	end
+end
+
+-- Era-style clients drive CombatText display off COMBAT_TEXT_SHOW_*
+-- globals (and the SHOW_COMBAT_TEXT master) rather than reading CVars
+-- live — and addon SetCVar writes don't reliably re-sync them, which is
+-- why re-hiding mid-session left stale show flags until a reload.
+-- Write them directly, capturing originals once for exact restore.
+local function setEraGlobal(name, value)
+	if type(_G[name]) ~= "string" then return end
+	fctRuntime.eraGlobals = fctRuntime.eraGlobals or {}
+	if fctRuntime.eraGlobals[name] == nil then
+		fctRuntime.eraGlobals[name] = _G[name]
+	end
+	_G[name] = value
+end
+
+local function restoreEraGlobals(names)
+	local g = fctRuntime.eraGlobals
+	if type(g) ~= "table" then return end
+	for name, val in pairs(g) do
+		if names == nil or names[name] then
+			if type(_G[name]) == "string" then _G[name] = val end
+			g[name] = nil
+		end
+	end
+	if next(g) == nil then fctRuntime.eraGlobals = nil end
+end
+
+local function setEraGlobalSet(names, hide)
+	if type(names) ~= "table" then return end
+	if hide then
+		for _, name in ipairs(names) do setEraGlobal(name, "0") end
+	else
+		local set = {}
+		for _, name in ipairs(names) do set[name] = true end
+		restoreEraGlobals(set)
+	end
+end
+
+-- Per-category era globals, mapped to our hide toggles. Heal/outgoing/pet
+-- types have no era global (heals are always-on, outgoing isn't routed
+-- through the self CombatText frame) — those are covered by frame
+-- unregistration and the AddMessage nulls instead.
+local ERA_GLOBAL_INCOMING_DAMAGE = { "COMBAT_TEXT_SHOW_DODGE_PARRY_MISS", "COMBAT_TEXT_SHOW_RESISTANCES" }
+local ERA_GLOBAL_REACTIVES = { "COMBAT_TEXT_SHOW_REACTIVES", "COMBAT_TEXT_SHOW_COMBO_POINTS", "COMBAT_TEXT_SHOW_AURAS", "COMBAT_TEXT_SHOW_AURA_FADE" }
+local ERA_GLOBAL_XP_REP_HONOR = { "COMBAT_TEXT_SHOW_REPUTATION", "COMBAT_TEXT_SHOW_HONOR_GAINED", "COMBAT_TEXT_SHOW_XP_GAIN" }
+local ERA_GLOBAL_RESOURCE_GAINS = { "COMBAT_TEXT_SHOW_MANA", "COMBAT_TEXT_SHOW_ENERGIZE", "COMBAT_TEXT_SHOW_PERIODIC_ENERGIZE", "COMBAT_TEXT_SHOW_LOW_HEALTH_MANA" }
+
 local function clearBlizzardFCTBackup()
     local st = getFCTStateTable()
     if not st then return end
@@ -909,52 +1001,55 @@ local function clearBlizzardFCTBackup()
     st.hasBackup = false
     st.suppressedByZSBT = false
     st.combatText = nil
+    st.ctAddFns = nil
     st.worldTextMinimized = false
     st.suppressed = nil
+    fctRuntime.frames = nil
+    fctRuntime.addFns = nil
+    fctRuntime.eraGlobals = nil
 end
 
 local function snapshotCombatTextFramesOnce()
-    local st = getFCTStateTable()
-    if not st then return end
-    if type(st.combatText) == "table" then return end
+    if type(fctRuntime.frames) == "table" then return end
 
     local frames = {}
-    local names = { "CombatText", "CombatText2" }
-    for _, name in ipairs(names) do
+    for _, name in ipairs({ "CombatText", "CombatText2" }) do
         local f = _G[name]
         if f and type(f.IsEventRegistered) == "function" then
+            local reg = {}
+            for _, evt in ipairs(BLIZZARD_COMBATTEXT_FRAME_EVENTS) do
+                if f:IsEventRegistered(evt) == true then
+                    reg[evt] = true
+                end
+            end
             frames[name] = {
-                hadCombatTextUpdate = f:IsEventRegistered("COMBAT_TEXT_UPDATE") == true,
+                events = reg,
+                wasShown = type(f.IsShown) == "function" and f:IsShown() == true or nil,
             }
         end
     end
-
-    st.combatText = frames
+    fctRuntime.frames = frames
 end
 
 local function snapshotCombatTextAddFnsOnce()
-    local st = getFCTStateTable()
-    if not st then return end
-    if type(st.ctAddFns) == "table" then return end
+    if type(fctRuntime.addFns) == "table" then return end
 
     local fns = {}
-    local names = {
+    for _, name in ipairs({
         "CombatText_AddMessage",
         "CombatText_AddMessage_v2",
         "CombatText_AddMessage2",
         "CombatText_AddMessage2_v2",
-    }
-    for _, name in ipairs(names) do
+    }) do
         if type(_G[name]) == "function" then
             fns[name] = _G[name]
         end
     end
-    st.ctAddFns = fns
+    fctRuntime.addFns = fns
 end
 
 local function suppressCombatTextAddFns()
-    local st = getFCTStateTable()
-    local fns = st and st.ctAddFns
+    local fns = fctRuntime.addFns
     if type(fns) ~= "table" then return end
 
     for name, fn in pairs(fns) do
@@ -965,8 +1060,7 @@ local function suppressCombatTextAddFns()
 end
 
 local function restoreCombatTextAddFns()
-    local st = getFCTStateTable()
-    local fns = st and st.ctAddFns
+    local fns = fctRuntime.addFns
     if type(fns) ~= "table" then return end
 
     for name, fn in pairs(fns) do
@@ -974,33 +1068,62 @@ local function restoreCombatTextAddFns()
             _G[name] = fn
         end
     end
-    st.ctAddFns = nil
+    fctRuntime.addFns = nil
 end
 
 local function suppressCombatTextFrames()
-    local st = getFCTStateTable()
-    local frames = st and st.combatText
+    local frames = fctRuntime.frames
     if type(frames) ~= "table" then return end
 
     for name, info in pairs(frames) do
         local f = _G[name]
-        if f and type(f.UnregisterEvent) == "function" and info and info.hadCombatTextUpdate == true then
-            pcall(f.UnregisterEvent, f, "COMBAT_TEXT_UPDATE")
+        if f and type(f.UnregisterEvent) == "function" and info and type(info.events) == "table" then
+            for evt in pairs(info.events) do
+                untaintedCall(f.UnregisterEvent, f, evt)
+            end
         end
     end
 end
 
 local function restoreCombatTextFrames()
-    local st = getFCTStateTable()
-    local frames = st and st.combatText
+    local frames = fctRuntime.frames
     if type(frames) ~= "table" then return end
 
     for name, info in pairs(frames) do
         local f = _G[name]
-        if f and type(f.RegisterEvent) == "function" and info and info.hadCombatTextUpdate == true then
-            pcall(f.RegisterEvent, f, "COMBAT_TEXT_UPDATE")
+        if f and type(f.RegisterEvent) == "function" and info and type(info.events) == "table" then
+            for evt in pairs(info.events) do
+                untaintedCall(f.RegisterEvent, f, evt)
+            end
         end
     end
+end
+
+-- Era-style clients gate the whole CombatText frame on the
+-- SHOW_COMBAT_TEXT global; per-type display reads COMBAT_TEXT_SHOW_*
+-- globals. Both refresh only through CombatText_UpdateDisplayedMessages,
+-- so writes must hit the globals directly for live toggling.
+local function suppressEraCombatTextGlobal()
+	setEraGlobal("SHOW_COMBAT_TEXT", "0")
+end
+
+-- The live kill switch on newer clients: CombatText's OnEvent bails on
+-- "not self:IsVisible()", so Hide/Show toggles rendering instantly with
+-- no reload and without touching the feed CVars. Show only restores
+-- frames that were visible when we snapshotted them.
+local function setCombatTextFramesHidden(hidden)
+	local frames = fctRuntime.frames
+	if type(frames) ~= "table" then return end
+	for name, info in pairs(frames) do
+		local f = _G[name]
+		if f then
+			if hidden and type(f.Hide) == "function" then
+				untaintedCall(f.Hide, f)
+			elseif not hidden and info and info.wasShown == true and type(f.Show) == "function" then
+				untaintedCall(f.Show, f)
+			end
+		end
+	end
 end
 
 local function suppressBlizzardFCTExceptOutgoing()
@@ -1068,6 +1191,24 @@ function Core:SuppressBlizzardFCT()
     -- even when COMBAT_TEXT_UPDATE isn't exposed. Null them out while suppression is active.
     suppressCombatTextAddFns()
 
+	-- The master switches are feed gates on newer clients, not display
+	-- gates — the blanket zero above kills our own COMBAT_TEXT_UPDATE
+	-- feed. Put them back; hiding happens render-side.
+	for _, cvar in ipairs({ "enableCombatText", "enableFloatingCombatText" }) do
+		if tryGetCVar(cvar) == "0" then trySetCVar(cvar, "1") end
+	end
+
+	-- Era global path + client refresh, then re-suppress in case the
+	-- refresh re-registered the frame (see ApplyBlizzardFCTCVars).
+	suppressEraCombatTextGlobal()
+	setEraGlobalSet(ERA_GLOBAL_INCOMING_DAMAGE, true)
+	setEraGlobalSet(ERA_GLOBAL_REACTIVES, true)
+	setEraGlobalSet(ERA_GLOBAL_XP_REP_HONOR, true)
+	setEraGlobalSet(ERA_GLOBAL_RESOURCE_GAINS, true)
+	refreshBlizzardCombatText()
+	suppressCombatTextFrames()
+	setCombatTextFramesHidden(true)
+
     -- Last-resort world text mitigation (same as the hideAll path in
     -- ApplyBlizzardFCTCVars); values restored via the FCT backup.
     for _, cvar in ipairs(BLIZZARD_WORLDTEXT_SCALE_CVARS) do
@@ -1124,6 +1265,14 @@ function Core:RestoreBlizzardFCT(force)
     end
 
     if restoreBlizzardFCTFromBackup() then
+		-- Order matters on secret-value clients: the refresh (and
+		-- SetActiveUnit inside UpdateDisplayedMessages) can synchronously
+		-- flush pending CT_UPDATE events — the frame must still be
+		-- unregistered/unshown when that runs, or its OnEvent → AddMessage
+		-- executes on our tainted stack and errors on secret compares.
+        restoreEraGlobals()
+        refreshBlizzardCombatText()
+        setCombatTextFramesHidden(false)
         restoreCombatTextFrames()
         restoreCombatTextAddFns()
         clearBlizzardFCTBackup()
@@ -1134,6 +1283,10 @@ function Core:RestoreBlizzardFCT(force)
 	-- defaults, including the WorldText scale/Y inflation used to hide XP.
 	revertFCTToDefaults()
 
+	-- Same flush ordering as the backup path above.
+	restoreEraGlobals()
+	refreshBlizzardCombatText()
+	setCombatTextFramesHidden(false)
 	restoreCombatTextFrames()
 	restoreCombatTextAddFns()
 	clearBlizzardFCTBackup()
@@ -1235,8 +1388,17 @@ function Core:ApplyBlizzardFCTCVars()
 
 	local hideAll = hideOutgoing and hideInDmg and hideInHeal and hideReact and hideXP and hideRes and hidePet
 	local st = getFCTStateTable()
-	applyFCTCategory({ "enableCombatText" }, hideAll, st)
-	applyFCTCategory({ "enableFloatingCombatText" }, hideAll, st)
+	-- The master switches are FEED gates, not display gates — on newer
+	-- clients the engine only emits COMBAT_TEXT_UPDATE while
+	-- enableFloatingCombatText is on, so zeroing them starves ZSBT's own
+	-- incoming feed along with Blizzard's. Never write them: put back any
+	-- zero we previously applied, then force the feed alive — hiding is
+	-- done render-side (frame Hide + event unregistration), not by
+	-- starving the bus.
+	applyFCTCategory({ "enableCombatText", "enableFloatingCombatText" }, false, st)
+	for _, cvar in ipairs({ "enableCombatText", "enableFloatingCombatText" }) do
+		if tryGetCVar(cvar) == "0" then trySetCVar(cvar, "1") end
+	end
 
 	applyFCTCategory(BLIZZARD_FCT_OUTGOING_CVARS, hideOutgoing, st)
 	applyFCTCategory(BLIZZARD_FCT_INCOMING_CVARS, hideInHeal, st)
@@ -1278,9 +1440,11 @@ function Core:ApplyBlizzardFCTCVars()
 	-- too. ZSBT's own XP notification still fires (filters don't block events).
 	setXPGainChatFilter(hideXP == true)
 
+	local framesSuppressed = false
 	if hideAll then
 		suppressCombatTextFrames()
 		suppressCombatTextAddFns()
+		framesSuppressed = true
 	else
 		-- WoW 12.x can still render incoming/self damage/heals via CombatText paths
 		-- even when the floating combat text CVars are 0. If the user is allowing
@@ -1291,10 +1455,34 @@ function Core:ApplyBlizzardFCTCVars()
 		if allowOutgoing and hideAnyIncomingLike then
 			suppressCombatTextFrames()
 			suppressCombatTextAddFns()
-		else
-			restoreCombatTextFrames()
-			restoreCombatTextAddFns()
+			framesSuppressed = true
 		end
+	end
+
+	-- Era-style clients drive CombatText display off SHOW_COMBAT_TEXT and
+	-- per-type COMBAT_TEXT_SHOW_* globals that addon SetCVar writes do not
+	-- re-sync — without this, re-hiding mid-session left the frame
+	-- registered with stale show flags until a reload. Write the globals,
+	-- refresh through the client's own display update, then re-suppress
+	-- in case the refresh re-registered the frame.
+	if hideAll then
+		suppressEraCombatTextGlobal()
+	end
+	setEraGlobalSet(ERA_GLOBAL_INCOMING_DAMAGE, hideInDmg)
+	setEraGlobalSet(ERA_GLOBAL_REACTIVES, hideReact)
+	setEraGlobalSet(ERA_GLOBAL_XP_REP_HONOR, hideXP)
+	setEraGlobalSet(ERA_GLOBAL_RESOURCE_GAINS, hideRes)
+	refreshBlizzardCombatText()
+	if framesSuppressed then
+		suppressCombatTextFrames()
+		setCombatTextFramesHidden(true)
+	else
+		-- Restore AFTER the refresh: UpdateDisplayedMessages can flush
+		-- pending CT_UPDATE synchronously — the frame must stay
+		-- unregistered/unshown until that runs (see RestoreBlizzardFCT).
+		setCombatTextFramesHidden(false)
+		restoreCombatTextFrames()
+		restoreCombatTextAddFns()
 	end
 
 	-- World text mitigation: only when every text category is hidden do we
@@ -7404,7 +7592,7 @@ function Core:InitComboPoints()
         if not Core:IsMasterEnabled() then
             if Core._cpWidgets then
                 for _, f in pairs(Core._cpWidgets) do
-                    if f:IsShown() then f:Hide() end
+                    if f:IsShown() then untaintedCall(f.Hide, f) end
                 end
             end
             return

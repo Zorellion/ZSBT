@@ -9288,6 +9288,39 @@ function Collector:IgnoreUnresolvedSid(spellId)
 	if self._unresolvedSids then self._unresolvedSids[spellId] = nil end
 end
 
+-- COMBAT_TEXT_UPDATE only fires for the "watched entity" set via
+-- C_CombatText.SetActiveUnit. The stock caller lives inside
+-- Blizzard_CombatText — a LoadOnDemand addon that never loads when
+-- enableFloatingCombatText starts at 0, which is exactly the state our
+-- FCT suppression persists across sessions. With no watched unit the
+-- engine emits no CT events at all: incoming dodge/parry/miss stay
+-- silent at login until a hide-CT toggle cycle loads Blizzard's addon
+-- and latches the unit (which then survives re-hiding). Set it
+-- ourselves so the feed never depends on that addon loading.
+local function updateCombatTextActiveUnit()
+	if not C_CombatText or type(C_CombatText.SetActiveUnit) ~= "function" then return end
+	local unit = "player"
+	if UnitHasVehicleUI and UnitHasVehicleUI("player") then
+		unit = "vehicle"
+	end
+	-- Skip when already armed: SetActiveUnit can synchronously flush
+	-- pending CT_UPDATE events to every registered frame — a registered
+	-- Blizzard CombatText would run AddMessage on our (tainted) stack and
+	-- error on secret compares. When the unit isn't armed, Blizzard's
+	-- LoD addon typically never loaded, so no Blizzard frame is around
+	-- to receive the flush.
+	if type(C_CombatText.GetActiveUnit) == "function"
+		and C_CombatText.GetActiveUnit() == unit then return end
+	-- Untainted: arming the unit can synchronously flush pending
+	-- CT_UPDATE events to registered frames — Blizzard's CombatText
+	-- AddMessage errors on secret compares under addon taint.
+	if type(securecall) == "function" then
+		securecall(C_CombatText.SetActiveUnit, unit)
+	else
+		pcall(C_CombatText.SetActiveUnit, unit)
+	end
+end
+
 -- Register events and initialize runtime frames used by the collector.
 function Collector:Enable()
 	if self._enabled then return end
@@ -9312,6 +9345,8 @@ function Collector:Enable()
 				Collector:handleUnitHealth(...)
 			elseif event == "COMBAT_TEXT_UPDATE" then
 				Collector:handleCombatTextUpdate(...)
+			elseif event == "UNIT_ENTERED_VEHICLE" or event == "UNIT_EXITING_VEHICLE" then
+				updateCombatTextActiveUnit()
 			elseif event == "UNIT_COMBAT" then
 				Collector:handleUnitCombat(...)
 			elseif event == "UNIT_AURA" then
@@ -9538,6 +9573,9 @@ function Collector:Enable()
 	self._wandSchool = readWandSchool()
 	pcall(function() self._frame:RegisterEvent("UNIT_HEALTH_FREQUENT") end)
 	self._frame:RegisterEvent("COMBAT_TEXT_UPDATE")
+	updateCombatTextActiveUnit()
+	pcall(function() self._frame:RegisterEvent("UNIT_ENTERED_VEHICLE") end)
+	pcall(function() self._frame:RegisterEvent("UNIT_EXITING_VEHICLE") end)
 	self._frame:RegisterEvent("UNIT_COMBAT")
 	-- UNIT_AURA seeds dot-application anchors on target/nameplate debuffs
 	-- (proc dots have no cast); PLAYER_EQUIPMENT_CHANGED invalidates the
@@ -9603,6 +9641,8 @@ function Collector:Disable()
 		self._frame:UnregisterEvent("UNIT_HEALTH")
 		pcall(function() self._frame:UnregisterEvent("UNIT_HEALTH_FREQUENT") end)
 		self._frame:UnregisterEvent("COMBAT_TEXT_UPDATE")
+		pcall(function() self._frame:UnregisterEvent("UNIT_ENTERED_VEHICLE") end)
+		pcall(function() self._frame:UnregisterEvent("UNIT_EXITING_VEHICLE") end)
 		self._frame:UnregisterEvent("UNIT_COMBAT")
 		self._frame:UnregisterEvent("UNIT_AURA")
 		self._frame:UnregisterEvent("PLAYER_EQUIPMENT_CHANGED")
