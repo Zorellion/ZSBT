@@ -743,7 +743,9 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
         meta.critAnim = anim or "Area"
         meta.critAnimExplicit = (anim ~= nil)
         meta.critScale = (type(cf) == "table" and tonumber(cf.scale)) or 1.2
-        if not ch or ch.critSparkle ~= false then
+        -- Sparkle is one of the heal crit's Impact FX styles now —
+        -- resident only when the picker explicitly selects it.
+        if ch and ch.impactFx == true and ch.impactFxStyle == "sparkle" then
             meta.sparkle = true
         end
     end

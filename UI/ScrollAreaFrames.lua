@@ -740,12 +740,426 @@ local _AE_IMPACT_TINT = {
 	crack = { r = 0.00, g = 0.00, b = 0.00 },
 	blood = { r = 0.78, g = 0.04, b = 0.04 },
 }
+-- Per-school impact silhouettes (white shapes, tinted at draw).
+-- physical/unknown keeps the neutral crack set.
+local SCHOOL_IMPACT_TEXES = {
+	fire = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Fire1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Fire2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Fire3.tga",
+	},
+	nature = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Nature1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Nature2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Nature3.tga",
+	},
+	frost = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Frost1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Frost2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Frost3.tga",
+	},
+	shadow = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Shadow1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Shadow2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Shadow3.tga",
+	},
+	holy = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Holy1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Holy2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Holy3.tga",
+	},
+	arcane = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Arcane1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Arcane2.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_School_Arcane3.tga",
+	},
+}
+-- Animated sprite sheets for the school-themed impact burst — one small
+-- silhouette per particle, tinted by school color at draw.
+local SCHOOL_SPR_TEXES = {
+	embers = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote2.tga",
+	},
+	frost = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Snow1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Snow2.tga",
+	},
+	nature = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Leaf1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Leaf2.tga",
+	},
+	shadow = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote2.tga",
+	},
+	arcane = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Mote2.tga",
+	},
+	holy = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Star.tga",
+	},
+	bubbles = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Bubble1.tga",
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spr_Bubble2.tga",
+	},
+	-- rain removed — stale profile values resolve via the school lookup.
+	-- Sheen sprites are sourced via texPath/glow; this just needs to
+	-- exist so the arm's table check passes.
+	sheen = {
+		"Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_Spark.tga",
+	},
+}
+
+-- Fallback tints for bursts picked explicitly (heal style picker) or
+-- resolved without a usable mask — mirrors the school palette.
+local SCHOOL_FX_TINT = {
+	embers = { r = 1.00, g = 0.30, b = 0.00 },
+	frost  = { r = 0.40, g = 0.80, b = 1.00 },
+	nature = { r = 0.30, g = 1.00, b = 0.30 },
+	shadow = { r = 0.60, g = 0.20, b = 1.00 },
+	holy   = { r = 1.00, g = 0.90, b = 0.50 },
+	arcane = { r = 1.00, g = 0.50, b = 1.00 },
+	bubbles = { r = 0.65, g = 0.88, b = 1.00 },
+	sheen  = { r = 1.00, g = 0.95, b = 0.60 },
+}
+-- Animations a heal crit may take — the damage motifs (corruption,
+-- snowflakes, flames, motes) stay off the heal picker and get remapped
+-- to bubbles when a wound's own school would resolve one.
+local HEAL_FX_SET = { sparkle = true, holy = true, nature = true, bubbles = true, splash = true, sheen = true, school = true }
+
+-- Per-school particle recipes. Positions are in units of the crit text's
+-- font height per second; each sprite gets velocity/gravity/sway/spin/
+-- orbit params and an alpha envelope. `glow` sprites use the soft halo
+-- texture; `popPh/popW` give a staggered pulse instead of the envelope.
+local function fxr(a, b) return a + math.random() * (b - a) end
+-- Flame palette: deep orange at the edges through yellow toward the
+-- near-white core — sprites draw one tint each, staggered up the text.
+local FIRE_PALETTE = {
+	{ r = 1.00, g = 0.82, b = 0.35 },
+	{ r = 1.00, g = 0.62, b = 0.10 },
+	{ r = 1.00, g = 0.48, b = 0.03 },
+	{ r = 1.00, g = 0.36, b = 0.00 },
+	{ r = 0.92, g = 0.22, b = 0.00 },
+}
+-- Ice palette: near-white cores through cyan to deep blue.
+local FROST_PALETTE = {
+	{ r = 0.90, g = 0.97, b = 1.00 },
+	{ r = 0.70, g = 0.90, b = 1.00 },
+	{ r = 0.45, g = 0.80, b = 1.00 },
+	{ r = 0.35, g = 0.65, b = 0.98 },
+	{ r = 0.55, g = 0.85, b = 1.00 },
+}
+-- Water palette: pale foam through mid blue to deep.
+local WATER_PALETTE = {
+	{ r = 0.80, g = 0.95, b = 1.00 },
+	{ r = 0.45, g = 0.85, b = 1.00 },
+	{ r = 0.30, g = 0.75, b = 1.00 },
+	{ r = 0.20, g = 0.60, b = 0.95 },
+	{ r = 0.55, g = 0.90, b = 1.00 },
+}
+-- Bubble palette: near-white glassy tints (aMul does the transparency).
+local BUBBLE_PALETTE = {
+	{ r = 0.85, g = 0.95, b = 1.00 },
+	{ r = 0.70, g = 0.90, b = 1.00 },
+	{ r = 0.90, g = 1.00, b = 1.00 },
+	{ r = 0.60, g = 0.85, b = 1.00 },
+	{ r = 0.80, g = 1.00, b = 1.00 },
+}
+-- Foliage palette: deep through mid to yellow-green.
+local NATURE_PALETTE = {
+	{ r = 0.15, g = 0.65, b = 0.18 },
+	{ r = 0.28, g = 0.82, b = 0.28 },
+	{ r = 0.45, g = 0.95, b = 0.35 },
+	{ r = 0.62, g = 0.88, b = 0.28 },
+	{ r = 0.35, g = 0.72, b = 0.22 },
+}
+local SCHOOL_FX_BUILD = {
+	embers = { n = 10, make = function(i, n)
+		if i > 6 then
+			-- Smoldering ember sparks drifting slowly up around the
+			-- orbs — long holds so they linger past the pop.
+			local a = fxr(0, 6.283)
+			return { texPath = SPARKLE_TEX_MOTE, blend = "ADD",
+				vx = math.cos(a) * fxr(0.08, 0.25), vy = fxr(0.15, 0.40),
+				swayA = fxr(2, 5), swayF = fxr(1.5, 3.5), ph = fxr(0, 6.28),
+				spin = fxr(-2, 2), rot0 = fxr(0, 6.28), twk = true,
+				delay = fxr(0, 0.30),
+				s0 = 0.12, s1 = 0.16, smul = fxr(0.8, 1.3),
+				tint = FIRE_PALETTE[math.random(#FIRE_PALETTE)],
+				aIn = 0.08, holdF = 0.70 }
+		end
+		-- Ember orbs: they don't swirl — they hover on lazy orbits and
+		-- smolder. Deep slow breathing pulse + twinkle flicker is the
+		-- burn; solid spheres rimmed in black stay readable.
+		return { orbR0 = fxr(0.35, 0.65), orbR1 = fxr(0.30, 0.55),
+			orbA0 = fxr(0, 6.283), orbV = fxr(0.4, 0.9) * ((i % 3 == 0) and -1 or 1),
+			tilt = fxr(0, 6.28), weave = "flip",
+			ph = fxr(0, 6.28), spin = 0, rot0 = 0,
+			back = true, backScale = 1.16,
+			pulseA = fxr(0.20, 0.40), pulseF = fxr(1.5, 3.5), twk = true,
+			delay = fxr(0, 0.25),
+			s0 = 0.26, s1 = 0.30, smul = fxr(0.6, 1.4),
+			tint = FIRE_PALETTE[math.random(#FIRE_PALETTE)],
+			aIn = 0.15, holdF = 0.72 }
+	end },
+	frost = { n = 8, make = function(i, n)
+		-- Radial burst that arcs and falls: outward velocity plus gravity,
+		-- so flakes ring out from the impact then drift down twinkling.
+		local a = (i / n) * 6.283 + fxr(-0.3, 0.3)
+		local spd = fxr(0.7, 1.3)
+		return { vx = math.cos(a) * spd, vy = math.sin(a) * spd * 0.9 + 0.25,
+			grav = fxr(1.6, 2.4),
+			swayA = fxr(4, 8), swayF = fxr(1.5, 3), ph = fxr(0, 6.28),
+			spin = fxr(-3, 3), rot0 = fxr(0, 6.28),
+			delay = fxr(0, 0.06),
+			s0 = 0.32, s1 = 0.38, smul = fxr(0.7, 1.15), twk = true,
+			tint = FROST_PALETTE[math.random(#FROST_PALETTE)],
+			aIn = 0.06, holdF = 0.62 }
+	end },
+	nature = { n = 9, make = function(i, n)
+		-- Sparkle motes ride the leaf burst — pale green sparks.
+		if i > 7 then
+			local a = fxr(0, 6.283)
+			return { texPath = SPARKLE_TEX_MOTE,
+				vx = math.cos(a) * fxr(0.3, 0.7), vy = math.sin(a) * fxr(0.3, 0.7),
+				swayA = fxr(2, 5), swayF = fxr(2, 4), ph = fxr(0, 6.28),
+				spin = 0, rot0 = 0,
+				s0 = 0.16, s1 = 0.20, smul = fxr(0.9, 1.3), twk = true,
+				tint = { r = 0.85, g = 1.00, b = 0.60 },
+				aIn = 0.03, holdF = 0.55 }
+		end
+		-- 3-point leaves: radial burst that arcs out then drifts down;
+		-- a thin black underlay rims each leaf silhouette.
+		local a = (i / 7) * 6.283 + fxr(-0.3, 0.3)
+		local spd = fxr(0.6, 1.2)
+		return { vx = math.cos(a) * spd, vy = math.sin(a) * spd * 0.9 + 0.30,
+			grav = fxr(1.8, 2.6),
+			swayA = fxr(4, 8), swayF = fxr(3, 6), ph = fxr(0, 6.28),
+			spin = fxr(-8, 8), rot0 = fxr(0, 6.28), back = true,
+			backScale = 1.12,
+			delay = fxr(0, 0.06),
+			s0 = 0.36, s1 = 0.22, smul = fxr(0.8, 1.3), twk = true,
+			tint = NATURE_PALETTE[math.random(#NATURE_PALETTE)],
+			aIn = 0.04, holdF = 0.55 }
+	end },
+	shadow = { n = 8, make = function(i, n)
+		-- Corruption orbs: pulsing purple/black spheres of varied size
+		-- spiraling inward on the text — orbit radius contracts so they
+		-- read as infecting the numbers; weave flips them between the
+		-- front and behind lanes on the orbit's near/far halves.
+		local dark = (i % 2 == 0)
+		return { orbR0 = fxr(0.5, 0.9), orbR1 = fxr(0.15, 0.40),
+			orbA0 = fxr(0, 6.283), orbV = fxr(2.2, 4.0) * ((i % 3 == 0) and -1 or 1),
+			tilt = fxr(0, 6.28), weave = (i % 3 ~= 0) and "flip" or "front",
+			ph = fxr(0, 6.28), spin = 0, rot0 = 0,
+			pulseA = fxr(0.18, 0.38), pulseF = fxr(3, 6),
+			delay = fxr(0, 0.12),
+			s0 = 0.30, s1 = 0.30, smul = fxr(0.5, 1.5),
+			tint = dark and { r = 0.05, g = 0.02, b = 0.10 }
+				or { r = 0.55, g = 0.15, b = 0.90 },
+			aIn = 0.10, holdF = 0.55 }
+	end },
+	arcane = { n = 6, make = function(i, n)
+		return { orbR0 = 0.18, orbR1 = fxr(0.8, 1.05),
+			orbA0 = (i / n) * 6.283 + fxr(-0.3, 0.3),
+			orbV = fxr(2.4, 3.6) * ((i % 2 == 0) and 1 or -1),
+			ph = fxr(0, 6.28), spin = fxr(-1, 1), rot0 = 0,
+			s0 = 0.28, s1 = 0.30, smul = fxr(0.8, 1.1), twk = true,
+			aIn = 0.05, holdF = 0.60 }
+	end },
+	bubbles = { n = 8, make = function(i, n)
+		-- Transparent bubbles: rise buoyantly with a wobble, slowly
+		-- inflate, then pop — `burst` balloons scale through the
+		-- fade-out so each bubble bursts instead of dissolving.
+		return { ox = fxr(-0.55, 0.55), oy = fxr(-0.35, -0.05),
+			vx = fxr(-0.20, 0.20), vy = fxr(0.45, 0.95),
+			grav = fxr(-0.40, -0.15), burst = true, aMul = 0.80,
+			swayA = fxr(4, 7), swayF = fxr(1.5, 3.5), ph = fxr(0, 6.28),
+			spin = fxr(-0.8, 0.8), rot0 = fxr(0, 6.28),
+			pulseA = 0.05, pulseF = fxr(3, 5),
+			delay = fxr(0, 0.35),
+			s0 = 0.10, s1 = 0.45, smul = fxr(0.7, 1.6),
+			tint = BUBBLE_PALETTE[math.random(#BUBBLE_PALETTE)],
+			aIn = 0.12, holdF = fxr(0.55, 0.75) }
+	end },
+	-- rain removed — stale profile values resolve via the school lookup.
+	sheen = { n = 4, make = function(i, n)
+		if i == 1 then
+			-- Tall glow band crossing the numbers left to right —
+			-- sweep range is kept tight so the light stays on the
+			-- string and reads as the text illuminating.
+			return { glow = true, blend = "ADD",
+				ox = -0.60, oy = 0, vx = fxr(0.9, 1.2), vy = 0,
+				swayA = 0, swayF = 0, ph = 0, spin = 0, rot0 = 0,
+				ys = 1.6,
+				s0 = 0.40, s1 = 0.40, smul = 1.0,
+				aIn = 0.12, holdF = 0.70 }
+		end
+		-- Small pale sparks trailing just behind the sweep.
+		local off = i - 2
+		return { texPath = SPARKLE_TEX_MOTE, blend = "ADD",
+			ox = -0.60 - 0.08 * (off + 1), oy = fxr(-0.25, 0.25),
+			vx = fxr(0.9, 1.2), vy = 0,
+			swayA = fxr(1, 3), swayF = fxr(2, 4), ph = fxr(0, 6.28),
+			spin = 0, rot0 = 0, twk = true,
+			s0 = 0.14, s1 = 0.18, smul = fxr(0.8, 1.1),
+			aIn = 0.10, holdF = 0.68 }
+	end },
+	holy = { n = 7, make = function(i, n)
+		if i == 1 then
+			return { glow = true, vx = 0, vy = 0, swayA = 0, swayF = 0,
+				ph = 0, spin = 0, rot0 = 0,
+				s0 = 0.9, s1 = 2.1, smul = 1.0, aIn = 0.03, holdF = 0.30 }
+		end
+		local a = ((i - 2) / (n - 2)) * 6.283 + fxr(-0.3, 0.3)
+		return { vx = math.cos(a) * 0.28, vy = 0.35 + math.sin(a) * 0.28,
+			swayA = fxr(1.5, 3.5), swayF = fxr(2, 4), ph = fxr(0, 6.28),
+			spin = 0, rot0 = 0,
+			s0 = 0.26, s1 = 0.30, smul = fxr(0.8, 1.15),
+			popPh = (i - 2) / (n - 2) * 0.45, popW = 0.4,
+			aIn = 0.02, holdF = 0.80 }
+	end },
+}
+-- Back-compat: profiles saved with the old "splash"/"fire" motifs
+-- resolve to bubbles/embers; fire-school wounds key on "fire" too.
+SCHOOL_SPR_TEXES.splash = SCHOOL_SPR_TEXES.bubbles
+SCHOOL_FX_TINT.splash = SCHOOL_FX_TINT.bubbles
+SCHOOL_FX_BUILD.splash = SCHOOL_FX_BUILD.bubbles
+SCHOOL_SPR_TEXES.fire = SCHOOL_SPR_TEXES.embers
+SCHOOL_FX_TINT.fire = SCHOOL_FX_TINT.embers
+SCHOOL_FX_BUILD.fire = SCHOOL_FX_BUILD.embers
+
+-- Impact-capable crit styles and the progress at which the hit lands.
+-- Declared before every consumer — these are file-locals.
 local _AE_IMPACT_STYLES = { Pow = true, Slam = true, ScreenPunch = true, Stomp = true, DropSlam = true }
--- Impact points as scroll-progress fractions (the crit FX phase 't' is a
--- progress value, not seconds): Slam lands at 0.14, Stomp drops at 0.16,
--- ScreenPunch at 0.10. Pow is instant.
 local _AE_IMPACT_PROG = { Slam = 0.14, ScreenPunch = 0.10, Stomp = 0.16 }
 
+-- Arm a school-themed sprite burst on the event. Reuses the crack state
+-- slot (ev._crackTex) so arming, lifetime and release share one path.
+local function AE_ArmSchoolFx(ev, fs, schoolKey, c, cd)
+	local spec = SCHOOL_FX_BUILD[schoolKey]
+	local texes = SCHOOL_SPR_TEXES[schoolKey]
+	if not (spec and texes) then return false end
+	local flash = AE_SparkleTexture(ev, SPARKLE_TEX_RING)
+	if not flash then return false end
+	flash:ClearAllPoints()
+	flash:SetPoint("CENTER", fs, "CENTER", 0, 0)
+	flash:SetRotation(0)
+	flash:SetDrawLayer("OVERLAY", 7)
+	local sprites = {}
+	for i = 1, (spec.n or 6) do
+		local sp = spec.make(i, spec.n or 6)
+		local t = AE_SparkleTexture(ev,
+			sp.texPath or (sp.glow and SPARKLE_TEX_RING or texes[math.random(#texes)]))
+		if t then
+			t:ClearAllPoints()
+			t:SetPoint("CENTER", fs, "CENTER", 0, 0)
+			t:SetDrawLayer("OVERLAY", 7)
+			t:SetBlendMode(sp.blend or "BLEND")
+			t:SetRotation(sp.rot0 or 0)
+			sp.tex = t
+			if sp.back then
+				-- Dark rim: same silhouette one step bigger, drawn first.
+				local bt = AE_SparkleTexture(ev, sp.texPath or texes[math.random(#texes)])
+				if bt then
+					bt:ClearAllPoints()
+					bt:SetPoint("CENTER", fs, "CENTER", 0, 0)
+					bt:SetDrawLayer("OVERLAY", 6)
+					bt:SetBlendMode("BLEND")
+					bt:SetRotation(sp.rot0 or 0)
+					sp.btex = bt
+				end
+			end
+			sprites[#sprites + 1] = sp
+		end
+	end
+	if #sprites == 0 then
+		flash:SetAlpha(0)
+		flash:Hide()
+		if flash.pool then flash.pool[#flash.pool + 1] = flash end
+		return false
+	end
+	local progAt
+	if ev.styleId == "DropSlam" then
+		progAt = ev._zsbtSlamDropEnd or 0.13
+	else
+		progAt = _AE_IMPACT_PROG[ev.styleId] or _AE_IMPACT_PROG[ev.critFxId] or 0
+	end
+	local function clamp(v, lo, hi, def)
+		v = tonumber(v) or def
+		if v < lo then return lo end
+		if v > hi then return hi end
+		return v
+	end
+	local r, g, b = 1, 1, 1
+	if type(c) == "table" and type(c.r) == "number" then r, g, b = c.r, c.g, c.b end
+	ev._crackTex = { flash = flash, sprites = sprites,
+		r = r, g = g, b = b, tintR = r, tintG = g, tintB = b,
+		at = progAt, state = "armed", pool = true, style = "school",
+		scale = clamp(cd.impactFxScale, 0.5, 3.0, 1.0),
+		dur = clamp(cd.impactFxDur, 0.3, 3.0, 1.3),
+		alpha = clamp(cd.impactFxAlpha, 0.1, 1.0, 0.95) }
+	return true
+end
+
+------------------------------------------------------------------------
+-- Camera shake: decayed-sine yaw jitter driven by FlipCameraYaw deltas.
+-- The engine's own shake system (CameraShakes DB2) can't be invoked by
+-- addons, so we fake it — each frame yaw the camera to a small absolute
+-- offset (sine over a decaying envelope), tracking what we applied so we
+-- can un-apply the residual at the end and never leave drift. Yaw is
+-- unprotected in combat but fails while the camera is locked (vehicles,
+-- cinematics), so every call is pcall'd. Amplitude stays small enough to
+-- not fight mouse-look.
+------------------------------------------------------------------------
+local CameraShake = {}
+ZSBT.CameraShake = CameraShake
+
+local csFrame
+local csT0, csDur, csAmp, csCycles, csPhase = 0, 0, 0, 3, 1
+local csApplied = 0
+
+local function csFlip(deg)
+	if deg ~= 0 and type(FlipCameraYaw) == "function" then
+		pcall(FlipCameraYaw, deg)
+	end
+end
+
+local function csOnUpdate()
+	local t = GetTime() - csT0
+	if t >= csDur then
+		csFlip(-csApplied)
+		csApplied = 0
+		csAmp = 0
+		csFrame:Hide()
+		return
+	end
+	local p = t / csDur
+	local off = csAmp * csPhase * math.sin(2 * math.pi * csCycles * p) * (1 - p)
+	local delta = off - csApplied
+	csFlip(delta)
+	csApplied = off
+end
+
+-- Kick(ampDeg, durSec): starts or re-arms the shake. A retrigger keeps
+-- the running offset (no snap) and takes the stronger amplitude, so a
+-- burst of crits reads as a sustained rumble instead of stacked kicks.
+function CameraShake:Kick(amp, dur)
+	if type(FlipCameraYaw) ~= "function" then return end
+	if not csFrame then
+		csFrame = CreateFrame("Frame")
+		csFrame:Hide()
+		csFrame:SetScript("OnUpdate", csOnUpdate)
+	end
+	csAmp = math.max(amp or 0, csAmp)
+	csDur = math.max(dur or 0.25, 0.05)
+	csT0 = GetTime()
+	csCycles = 3 + math.random() * 2
+	csPhase = (math.random() < 0.5) and -1 or 1
+	csFrame:Show()
+end
 local function AE_StepCrack(ev)
 	local cr = ev._crackTex
 	if not cr then
@@ -756,15 +1170,16 @@ local function AE_StepCrack(ev)
 				tostring(ev.meta and ev.meta.stream), tostring(cd and cd.impactFx),
 				tostring(ev.styleId), tostring(ev.critFxId), tostring(ev.fs ~= nil)))
 		end
-		-- Each side reads its own crit-damage bucket's Impact FX config;
-		-- pet crits have a dedicated one. Heal crits never crack — they
-		-- get the sparkle only (impact FX is a damage visual; a heal crit
-		-- whose bucket had it enabled showed blood under the sparkles).
-		if ev.meta and ev.meta.kind == "heal" then return end
+		-- Each side reads its own crit bucket's Impact FX config; pet crits
+		-- have a dedicated one. Heal crits only get the school-themed
+		-- animation — crack/blood stay damage visuals.
 		local prof = ZSBT.db and ZSBT.db.profile
 		local cd
 		if ev.meta and ev.meta.kind == "pet" then
 			cd = prof and prof.pets and prof.pets.critDamage
+		elseif ev.meta and ev.meta.kind == "heal" then
+			local sd = prof and prof[ev.meta and ev.meta.stream == "incoming" and "incoming" or "outgoing"]
+			cd = sd and sd.critHealing
 		elseif ev.meta and ev.meta.stream == "incoming" then
 			cd = prof and prof.incoming and prof.incoming.critDamage
 		else
@@ -775,7 +1190,59 @@ local function AE_StepCrack(ev)
 		local fs = ev.fs
 		if not fs then return end
 		local c = ev.baseColor or { r = 1, g = 1, b = 1 }
-		local style = (cd.impactFxStyle == "blood") and "blood" or "crack"
+		local style = cd.impactFxStyle
+		-- An explicit animation pick (shadow/frost/fire/arcane on damage
+		-- buckets, holy/nature/bubbles/sheen on heal buckets) is a
+		-- forced school theme rather than a decal style.
+		if SCHOOL_FX_BUILD[style] then style = "school" end
+		if style ~= "blood" and style ~= "school" then style = "crack" end
+		local isHeal = ev.meta and ev.meta.kind == "heal"
+		if isHeal then style = "school" end
+		local schoolKey, schoolCol
+		if style == "school" then
+			-- "Sparkle" is the resident shimmer style — it lives on
+			-- meta.sparkle (set in the probes), no burst to arm.
+			if isHeal and cd.impactFxStyle == "sparkle" then return end
+			local pick = cd.impactFxStyle
+			if isHeal and pick and pick ~= "school" then
+				-- Heal picker values are pre-vetted (sparkle/holy/nature/
+				-- bubbles/sheen); anything else falls back to the
+				-- school lookup.
+				if HEAL_FX_SET[pick] then schoolKey = pick end
+			elseif not isHeal and SCHOOL_FX_BUILD[pick] then
+				schoolKey = pick
+			end
+			if not schoolKey then
+				local mask = ev.meta and ev.meta.school
+				schoolKey = ZSBT.SchoolKeyFromMask and ZSBT.SchoolKeyFromMask(mask)
+				schoolCol = ZSBT.SchoolColorFromMask and ZSBT.SchoolColorFromMask(mask)
+				-- Heals keep to heal-appropriate motifs even when the
+				-- wound's own school would resolve a damage anim.
+				if isHeal and schoolKey and not HEAL_FX_SET[schoolKey] then
+					schoolKey = "bubbles"
+					schoolCol = nil
+				end
+			end
+			-- Heals default to the bubbles motif when the wound reports
+			-- physical/unknown (or no) school; damage keeps the crack.
+			if not schoolKey then
+				if isHeal then
+					schoolKey = "bubbles"
+				else
+					style = "crack"
+				end
+			end
+			if not schoolCol then
+				schoolCol = SCHOOL_FX_TINT[schoolKey]
+			end
+			if schoolCol then c = schoolCol end
+		end
+		if style == "school" and schoolKey then
+			local spr = AE_ArmSchoolFx(ev, fs, schoolKey, c, cd)
+			if spr then return end
+			-- Pool exhausted: fall back to the plain crack path.
+			style = "crack"
+		end
 		local texes = (style == "blood") and BLOOD_TEXES or CRACK_TEXES
 		local crack = AE_SparkleTexture(ev, texes[math.random(#texes)])
 		local flash = AE_SparkleTexture(ev, SPARKLE_TEX_RING)
@@ -837,7 +1304,7 @@ local function AE_StepCrack(ev)
 			if v > hi then return hi end
 			return v
 		end
-		local tint = _AE_IMPACT_TINT[style] or _AE_IMPACT_TINT.crack
+		local tint = (style == "school" and schoolCol) or _AE_IMPACT_TINT[style] or _AE_IMPACT_TINT.crack
 		cr = { crack = crack, flash = flash, r = r, g = g, b = b,
 			at = progAt, state = "armed", pool = true, style = style, sats = sats,
 			tintR = tint.r, tintG = tint.g, tintB = tint.b,
@@ -870,12 +1337,15 @@ local function AE_StepCrack(ev)
 		cr.state = "live"
 		cr.t0 = el
 		-- Pin the impact to the area at the text's current position: the
-		-- crack stays where the hit landed while the text carries on.
+		-- effect stays where the hit landed while the text carries on.
 		if ev.parent and type(ev._zsbtPlacedX) == "number" then
 			local pp = ev._zsbtPlacedPoint or "CENTER"
 			local px, py = ev._zsbtPlacedX, ev._zsbtPlacedY or 0
-			cr.crack:ClearAllPoints()
-			cr.crack:SetPoint("CENTER", ev.parent, pp, px, py)
+			cr.aframe, cr.ap, cr.ax, cr.ay = ev.parent, pp, px, py
+			if cr.crack then
+				cr.crack:ClearAllPoints()
+				cr.crack:SetPoint("CENTER", ev.parent, pp, px, py)
+			end
 			cr.flash:ClearAllPoints()
 			cr.flash:SetPoint("CENTER", ev.parent, pp, px, py)
 			if cr.sats then
@@ -887,6 +1357,8 @@ local function AE_StepCrack(ev)
 						py + math.sin(s.ang) * s.rad * base * 0.5)
 				end
 			end
+		elseif ev.fs then
+			cr.aframe, cr.ap, cr.ax, cr.ay = ev.fs, "CENTER", 0, 0
 		end
 	end
 	local lt = el - (cr.t0 or el)
@@ -899,6 +1371,128 @@ local function AE_StepCrack(ev)
 		cr.flash:SetAlpha((1 - p) * 0.85 * fsA)
 	else
 		cr.flash:SetAlpha(0)
+	end
+	-- School-themed burst: per-sprite motion — velocities are in font
+	-- heights/sec, sway is pixels, orbit params make arcane spiral.
+	if cr.style == "school" then
+		if lt < cr.dur and cr.aframe then
+			local p = lt / cr.dur
+			local size2 = size * cr.scale
+			for _, sp in ipairs(cr.sprites) do
+				local lt2 = lt - (sp.delay or 0)
+				if lt2 <= 0 then
+					sp.tex:SetAlpha(0)
+					if sp.btex then sp.btex:SetAlpha(0) end
+				else
+				local p2 = lt2 / cr.dur
+				local dx, dy
+				if sp.orbV then
+					local rad = (sp.orbR0 + (sp.orbR1 - sp.orbR0) * p2) * size2
+					local a = sp.orbA0 + sp.orbV * lt2
+					dx, dy = math.cos(a) * rad, math.sin(a) * rad
+					-- Orbit-linked weave (corruption orbs): the far half of
+					-- the tilted ring tucks the sprite behind the text via
+					-- ARTWORK, the near half reparents to the overlay child
+					-- so it draws over the FontString.
+					if sp.weave then
+						local want = 1
+						if sp.weave == "back" then want = -1
+						elseif sp.weave == "flip" then
+							want = (math.sin(a + (sp.tilt or 0)) > 0) and -1 or 1
+						end
+						if want ~= sp.lane then
+							if want > 0 then
+								local ov = AE_SparkleOverlay(ev)
+								if ov then
+									sp.tex:SetParent(ov)
+									sp.tex:SetDrawLayer("OVERLAY", 0)
+									sp.tex:SetBlendMode(sp.blend or "BLEND")
+									sp.lane = 1
+								end
+							elseif ev.parent then
+								sp.tex:SetParent(ev.parent)
+								sp.tex:SetDrawLayer("ARTWORK", 0)
+								sp.tex:SetBlendMode(sp.blend or "BLEND")
+								sp.lane = -1
+							end
+						end
+					end
+				else
+					dx = sp.vx * size2 * lt2 + math.sin(lt2 * sp.swayF + sp.ph) * sp.swayA
+					dy = sp.vy * size2 * lt2 - (sp.grav or 0) * size2 * lt2 * lt2 * 0.5
+				end
+				dx = dx + (sp.ox or 0) * size2
+				dy = dy + (sp.oy or 0) * size2
+				local ssz = size2 * sp.smul * (sp.s0 + (sp.s1 - sp.s0) * p2)
+				if sp.pulseA then
+					ssz = ssz * (1 + sp.pulseA * math.sin(lt2 * (sp.pulseF or 4) + sp.ph))
+				end
+				local holdEnd = cr.dur * (sp.holdF or 0.55)
+				if sp.burst and lt2 > holdEnd then
+					ssz = ssz * (1 + 1.8 * (lt2 - holdEnd) / (cr.dur - holdEnd))
+				end
+				local a
+				if sp.popW then
+					local w = sp.popW * cr.dur
+					local t2 = lt2 - sp.popPh * cr.dur
+					a = (t2 > 0 and t2 < w)
+						and (math.sin(t2 / w * math.pi) * cr.alpha * fsA) or 0
+				else
+					local fadeIn = math.min(1, lt2 / (sp.aIn or 0.05))
+					local fadeOut = (lt2 > holdEnd)
+						and math.max(0, 1 - (lt2 - holdEnd) / (cr.dur - holdEnd)) or 1
+					a = fadeIn * fadeOut * cr.alpha * fsA
+					if sp.twk then
+						a = a * (0.7 + 0.3 * math.sin(lt2 * 22 + sp.ph * 7))
+					end
+				end
+				if sp.aMul then a = a * sp.aMul end
+				if sp.lane == -1 then a = a * 0.55 end
+				-- Fluid stretch: falling sprites elongate into streaks;
+				-- `face` rotates the silhouette onto the velocity vector
+				-- (teardrop tips point where the droplet is moving).
+				local sy = sp.ys or 1
+				local rot = (sp.rot0 or 0) + (sp.spin or 0) * lt2
+				if sp.stretch or sp.face then
+					local vyN = (sp.vy or 0) - (sp.grav or 0) * lt2
+					if sp.stretch then
+						sy = sy * (1 + math.min(1.1, math.max(0, -vyN) * 0.55))
+					end
+					if sp.face then
+						local vxN = sp.vx or 0
+						if math.atan2 then
+							rot = math.atan2(vyN, vxN) - math.pi / 2
+						elseif vxN ~= 0 then
+							rot = math.atan(vyN / vxN) - math.pi / 2
+						end
+					end
+				end
+				local tr, tg, tb = cr.tintR, cr.tintG, cr.tintB
+				if sp.tint then tr, tg, tb = sp.tint.r, sp.tint.g, sp.tint.b end
+				if sp.btex then
+					sp.btex:ClearAllPoints()
+					sp.btex:SetPoint("CENTER", cr.aframe, cr.ap, cr.ax + dx, cr.ay + dy)
+					sp.btex:SetSize(ssz * (sp.backScale or 1.28), ssz * (sp.backScale or 1.28))
+					sp.btex:SetRotation(rot)
+					sp.btex:SetVertexColor(0, 0, 0)
+					sp.btex:SetAlpha(a * 0.85)
+				end
+				sp.tex:ClearAllPoints()
+				sp.tex:SetPoint("CENTER", cr.aframe, cr.ap, cr.ax + dx, cr.ay + dy)
+				sp.tex:SetSize(ssz, ssz * sy)
+				sp.tex:SetRotation(rot)
+				sp.tex:SetVertexColor(tr, tg, tb)
+				sp.tex:SetAlpha(a)
+				end
+			end
+		else
+			for _, sp in ipairs(cr.sprites) do
+				sp.tex:SetAlpha(0)
+				if sp.btex then sp.btex:SetAlpha(0) end
+			end
+			cr.state = "done"
+		end
+		return
 	end
 	-- Black crack decal: snaps in small and spreads outward on impact,
 	-- then lingers and fades. Additive can't darken, so this stays BLEND.
@@ -952,6 +1546,59 @@ local function AE_ReleaseCrack(ev)
 	if cr.sats then
 		for _, s in ipairs(cr.sats) do free(s.tex) end
 	end
+	if cr.sprites then
+		for _, s in ipairs(cr.sprites) do free(s.tex) free(s.btex) end
+	end
+end
+
+-- Crit camera shake: same "hit moment" timing as the crack — arms at the
+-- style's impact progress and kicks once; non-impact styles arm at 0, so
+-- the kick lands on the crit's first frame. Unlike the decal this works
+-- on every crit bucket including heals.
+local function AE_StepShake(ev)
+	local sh = ev._shakeArmed
+	if sh == nil then
+		local prof = ZSBT.db and ZSBT.db.profile
+		local cd
+		if ev.meta and ev.meta.kind == "pet" then
+			cd = prof and prof.pets and prof.pets.critDamage
+		else
+			local bk = (ev.meta and ev.meta.kind == "heal") and "critHealing" or "critDamage"
+			local sd = prof and prof[ev.meta and ev.meta.stream == "incoming" and "incoming" or "outgoing"]
+			cd = sd and sd[bk]
+		end
+		if not (cd and cd.screenShake == true) then
+			ev._shakeArmed = false
+			return
+		end
+		local function clamp(v, lo, hi, def)
+			v = tonumber(v) or def
+			if v < lo then return lo end
+			if v > hi then return hi end
+			return v
+		end
+		local at
+		if ev.styleId == "DropSlam" then
+			at = ev._zsbtSlamDropEnd or 0.13
+		else
+			at = _AE_IMPACT_PROG[ev.styleId] or _AE_IMPACT_PROG[ev.critFxId] or 0
+		end
+		ev._shakeArmed = {
+			at = at,
+			amp = clamp(cd.screenShakeAmp, 0.1, 2.0, 1.0),
+			dur = clamp(cd.screenShakeDur, 0.1, 0.6, 0.25),
+		}
+		sh = ev._shakeArmed
+	end
+	if sh == false then return end
+	local el = ev.elapsedTime or ev.elapsed or 0
+	local prog = el
+	if ev.scrollTime and ev.scrollTime > 0 and ev.elapsedTime then
+		prog = ev.elapsedTime / ev.scrollTime
+	end
+	if prog < sh.at then return end
+	ev._shakeArmed = false
+	CameraShake:Kick(sh.amp, sh.dur)
 end
 
 local function AE_StepSparkle(ev)
@@ -2440,6 +3087,7 @@ local function AE_UpdateEvent(ev, dt)
 
 	if ev.meta and ev.meta.isCrit == true then
 		AE_StepCrack(ev)
+		AE_StepShake(ev)
 	end
 
 	return false

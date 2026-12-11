@@ -8,7 +8,7 @@ local ADDON_NAME, ZSBT = ...
 ------------------------------------------------------------------------
 -- Version & Identity
 ------------------------------------------------------------------------
-ZSBT.VERSION = "4.2.4"
+ZSBT.VERSION = "4.2.5"
 ZSBT.ADDON_TITLE = "Zore's Scrolling Battle Text"
 ZSBT.ADDON_SHORT = "ZSBT"
 ZSBT.ADDON_AUTHOR = "Zorellion"
@@ -255,6 +255,22 @@ function ZSBT.SchoolColorFromMask(mask)
     if band(mask, 8)  ~= 0 then return col("nature", 0.30, 1.00, 0.30) end
     if band(mask, 4)  ~= 0 then return col("fire",   1.00, 0.30, 0.00) end
     if band(mask, 2)  ~= 0 then return col("holy",   1.00, 0.90, 0.50) end
+    return nil
+end
+
+-- Dominant-school key for a wound mask, same band priority as
+-- SchoolColorFromMask. Returns nil for physical/unknown so callers
+-- can fall back to neutral handling.
+function ZSBT.SchoolKeyFromMask(mask)
+    if not ZSBT.IsSafeNumber(mask) or mask <= 0 then return nil end
+    local band = (bit and bit.band) or (bit32 and bit32.band)
+    if type(band) ~= "function" then return nil end
+    if band(mask, 64) ~= 0 then return "arcane" end
+    if band(mask, 32) ~= 0 then return "shadow" end
+    if band(mask, 16) ~= 0 then return "frost" end
+    if band(mask, 8)  ~= 0 then return "nature" end
+    if band(mask, 4)  ~= 0 then return "fire" end
+    if band(mask, 2)  ~= 0 then return "holy" end
     return nil
 end
 

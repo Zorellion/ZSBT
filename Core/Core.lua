@@ -625,13 +625,22 @@ end
 ------------------------------------------------------------------------
 -- CVar helpers (pcall-safe, silent on missing APIs)
 ------------------------------------------------------------------------
--- Calls that can synchronously dispatch to Blizzard frame scripts —
--- SetCVar (fires CVAR_UPDATE → cvar callbacks → frame registration),
--- Frame:RegisterEvent/Show, C_CombatText.SetActiveUnit (flushes pending
--- CT events) — must run untainted on secret-value clients. Blizzard's
--- CombatText:AddMessage compares secret fontstring geometry; if that
--- code executes while ZSBT is on the stack the compare errors.
+-- securecallfunction runs a Blizzard Lua callee in its own security
+-- context — C++ calls made inside it attribute to that secure context
+-- rather than to ZSBT. That is what makes
+-- CombatTextUtil.UpdateEventRegistration / CombatText_UpdateDisplayedMessages
+-- safe to invoke from addon code.
+--
+-- It does NOT help for direct C++ calls (SetCVar, frame:RegisterEvent,
+-- C_CombatText.SetActiveUnit): events and callbacks they fire are
+-- attributed to the calling addon no matter how the call is wrapped.
+-- Those are handled by ordering (hidden CombatText frames early-return
+-- before secret compares) and by routing registration changes through
+-- Blizzard's own Lua wrappers — see updateCombatTextRegistration.
 local function untaintedCall(fn, ...)
+    if type(securecallfunction) == "function" then
+        return securecallfunction(fn, ...)
+    end
     if type(securecall) == "function" then
         return securecall(fn, ...)
     end
@@ -1071,15 +1080,38 @@ local function restoreCombatTextAddFns()
     fctRuntime.addFns = nil
 end
 
+-- Registers/unregisters a Blizzard CombatText frame's events through
+-- Blizzard's own Lua wrapper (CombatTextUtil.UpdateEventRegistration),
+-- invoked elevated. Calling frame:RegisterEvent/UnregisterEvent directly
+-- is NOT safe on secret-value clients: the C++ call attributes the
+-- registration to the calling addon regardless of securecall, and a
+-- registration recorded under ZSBT's taint makes every subsequent
+-- dispatch of that event run the frame's OnEvent under our taint —
+-- CombatText:AddMessage then errors on secret fontstring compares.
+-- Inside the elevated Blizzard helper the same C++ calls attribute to
+-- that secure context instead, keeping the registrations clean.
+local function updateCombatTextRegistration(f, register)
+	if type(CombatTextUtil) == "table"
+		and type(CombatTextUtil.UpdateEventRegistration) == "function"
+		and f and type(f.RegisterEvent) == "function" then
+		untaintedCall(CombatTextUtil.UpdateEventRegistration, f, register and true or false)
+		return true
+	end
+	return false
+end
+
 local function suppressCombatTextFrames()
     local frames = fctRuntime.frames
     if type(frames) ~= "table" then return end
 
     for name, info in pairs(frames) do
         local f = _G[name]
-        if f and type(f.UnregisterEvent) == "function" and info and type(info.events) == "table" then
-            for evt in pairs(info.events) do
-                untaintedCall(f.UnregisterEvent, f, evt)
+        if f and info and type(info.events) == "table" then
+            if not updateCombatTextRegistration(f, false)
+                and type(f.UnregisterEvent) == "function" then
+                for evt in pairs(info.events) do
+                    untaintedCall(f.UnregisterEvent, f, evt)
+                end
             end
         end
     end
@@ -1091,9 +1123,12 @@ local function restoreCombatTextFrames()
 
     for name, info in pairs(frames) do
         local f = _G[name]
-        if f and type(f.RegisterEvent) == "function" and info and type(info.events) == "table" then
-            for evt in pairs(info.events) do
-                untaintedCall(f.RegisterEvent, f, evt)
+        if f and info and type(info.events) == "table" and next(info.events) ~= nil then
+            if not updateCombatTextRegistration(f, true)
+                and type(f.RegisterEvent) == "function" then
+                for evt in pairs(info.events) do
+                    untaintedCall(f.RegisterEvent, f, evt)
+                end
             end
         end
     end
@@ -1179,13 +1214,18 @@ function Core:SuppressBlizzardFCT()
     snapshotBlizzardFCTCVarsOnce()
     snapshotCombatTextFramesOnce()
     snapshotCombatTextAddFnsOnce()
+
+	-- Hide BEFORE any cvar writes: writing enableFloatingCombatText runs
+	-- Blizzard's Settings callback inside our tainted C++ dispatch — it
+	-- re-registers the frame's events and (on the "1" write) flushes
+	-- pending CT_UPDATE via UpdateDisplayedMessages → SetActiveUnit. A
+	-- hidden frame's OnEvent early-returns before any secret compares, so
+	-- tainted dispatches during the writes below are harmless.
+	setCombatTextFramesHidden(true)
+
     for _, cvar in ipairs(BLIZZARD_FCT_CVARS) do
         trySetCVar(cvar, "0")
     end
-
-    -- Some clients do not expose XP-related combat text CVars (GetCVar returns nil).
-    -- As a last-resort suppression, unregister Blizzard CombatText frames from COMBAT_TEXT_UPDATE.
-    suppressCombatTextFrames()
 
     -- Additional fallback: some clients route XP/rep/honor through CombatText_AddMessage* paths
     -- even when COMBAT_TEXT_UPDATE isn't exposed. Null them out while suppression is active.
@@ -1197,6 +1237,10 @@ function Core:SuppressBlizzardFCT()
 	for _, cvar in ipairs({ "enableCombatText", "enableFloatingCombatText" }) do
 		if tryGetCVar(cvar) == "0" then trySetCVar(cvar, "1") end
 	end
+
+    -- Unregister the frame's events through Blizzard's own Lua wrapper —
+    -- also replaces the tainted registrations the cvar writes stamped.
+    suppressCombatTextFrames()
 
 	-- Era global path + client refresh, then re-suppress in case the
 	-- refresh re-registered the frame (see ApplyBlizzardFCTCVars).
@@ -1264,16 +1308,26 @@ function Core:RestoreBlizzardFCT(force)
         return false
     end
 
+	-- Close the flush window for the cvar writes below: writing
+	-- enableFloatingCombatText fires Blizzard's Settings callback inside
+	-- our tainted dispatch (re-registers the frame's events tainted and
+	-- flushes pending CT_UPDATE through SetActiveUnit). Hidden frames
+	-- early-return in OnEvent before any secret compares.
+	snapshotCombatTextFramesOnce()
+	setCombatTextFramesHidden(true)
+
     if restoreBlizzardFCTFromBackup() then
 		-- Order matters on secret-value clients: the refresh (and
 		-- SetActiveUnit inside UpdateDisplayedMessages) can synchronously
 		-- flush pending CT_UPDATE events — the frame must still be
 		-- unregistered/unshown when that runs, or its OnEvent → AddMessage
 		-- executes on our tainted stack and errors on secret compares.
+		-- Re-registering goes through Blizzard's own Lua wrapper so the
+		-- new registrations are stamped clean; showing comes last.
         restoreEraGlobals()
         refreshBlizzardCombatText()
-        setCombatTextFramesHidden(false)
         restoreCombatTextFrames()
+        setCombatTextFramesHidden(false)
         restoreCombatTextAddFns()
         clearBlizzardFCTBackup()
         return true
@@ -1286,8 +1340,8 @@ function Core:RestoreBlizzardFCT(force)
 	-- Same flush ordering as the backup path above.
 	restoreEraGlobals()
 	refreshBlizzardCombatText()
-	setCombatTextFramesHidden(false)
 	restoreCombatTextFrames()
+	setCombatTextFramesHidden(false)
 	restoreCombatTextAddFns()
 	clearBlizzardFCTBackup()
 	return true
@@ -1377,6 +1431,13 @@ function Core:ApplyBlizzardFCTCVars()
 	snapshotBlizzardFCTCVarsOnce()
 	snapshotCombatTextFramesOnce()
 	snapshotCombatTextAddFnsOnce()
+
+	-- Hide BEFORE writing cvars: enableFloatingCombatText writes run
+	-- Blizzard's Settings callback inside our tainted C++ dispatch —
+	-- re-registering the frame's events and flushing pending CT_UPDATE.
+	-- Hidden frames early-return in OnEvent before any secret compares.
+	-- Frames that should end visible are re-shown at the tail.
+	setCombatTextFramesHidden(true)
 
 	local hideOutgoing = (g.hideBlizzardFCTOutgoing ~= false)
 	local hideInDmg = (g.hideBlizzardFCTIncomingDamage ~= false)
@@ -1480,8 +1541,11 @@ function Core:ApplyBlizzardFCTCVars()
 		-- Restore AFTER the refresh: UpdateDisplayedMessages can flush
 		-- pending CT_UPDATE synchronously — the frame must stay
 		-- unregistered/unshown until that runs (see RestoreBlizzardFCT).
-		setCombatTextFramesHidden(false)
+		-- Re-register via Blizzard's own Lua wrapper (clean registrations),
+		-- then show — no window where a visible frame holds a tainted
+		-- registration.
 		restoreCombatTextFrames()
+		setCombatTextFramesHidden(false)
 		restoreCombatTextAddFns()
 	end
 

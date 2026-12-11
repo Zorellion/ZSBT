@@ -8664,8 +8664,29 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 	-- Only UNIT_COMBAT("player") is used for incoming damage/heal.
 	-- UNIT_COMBAT("target") is ambiguous in WoW 12.0 and must never produce
 	-- INCOMING_DAMAGE (it causes the exact spam you observed during pet-only combat).
+	-- Forever exception: wounds ON the player also report under alias
+	-- tokens — targettarget while a mob targets us — instead of "player"
+	-- (the same aliasing self-heals show there: they only arrive as
+	-- target/softfriend/softinteract). A readable WOUND on a token that
+	-- resolves to the player IS an incoming hit; remap it so the incoming
+	-- path renders it. Observed: a Scorching Elemental's hits arriving
+	-- on targettarget and dying here while unit=player stayed silent.
+	local incomingAlias = false
 	if unit ~= "player" then
-		return
+		local aStr = (ZSBT.IsSafeString and ZSBT.IsSafeString(action)) and action or nil
+		if aStr == "WOUND" and UnitIsUnit then
+			local okU, res = pcall(UnitIsUnit, unit, "player")
+			if okU then
+				local okC, eq = pcall(_secTrue, res)
+				if okC and eq == true then
+					incomingAlias = true
+					unit = "player"
+				end
+			end
+		end
+		if not incomingAlias then
+			return
+		end
 	end
 
 	-- INCOMING: player taking damage/heals (unit == "player")
@@ -8796,11 +8817,30 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				end
 				return
 			end
+			-- Alias-twin dedup: Forever can report the same hit on an alias
+			-- token AND unit=player in the same frame — the first emit wins.
+			-- Only fires when an alias was involved, keyed on time+school
+			-- (amounts are secret, can't be compared) so back-to-back real
+			-- hits on the plain "player" token are unaffected.
+			local lastIncAt = self._lastUnitCombatPlayerDamageAt
+			if type(lastIncAt) == "number" and (t - lastIncAt) < H.DEDUP_WINDOW
+				and (incomingAlias or self._lastIncomingWoundWasAlias == true) then
+				local lastSch = self._lastIncomingWoundSchool
+				if (not ZSBT.IsSafeNumber(lastSch)) or (not ZSBT.IsSafeNumber(school)) or school == lastSch then
+					local zIa = ZSBT.ZBattleText
+					if zIa and zIa.FileLog and ZSBT._ucDropTrace == true then
+						zIa:FileLog("INC_DROP reason=ALIAS_DEDUP")
+					end
+					return
+				end
+			end
 			local zI4 = ZSBT.ZBattleText
 			if zI4 and zI4.FileLog and ZSBT._ucDropTrace == true then
 				zI4:FileLog("INC_EMIT WOUND")
 			end
 			self._lastUnitCombatPlayerDamageAt = H.now()
+			self._lastIncomingWoundSchool = school
+			self._lastIncomingWoundWasAlias = incomingAlias
 			local dmgPipeId = self._rawPipeCount + 1
 			self._rawPipeCount = dmgPipeId
 			self._rawPipe[dmgPipeId] = amount
@@ -9299,22 +9339,45 @@ end
 -- ourselves so the feed never depends on that addon loading.
 local function updateCombatTextActiveUnit()
 	if not C_CombatText or type(C_CombatText.SetActiveUnit) ~= "function" then return end
+	-- While Blizzard's CombatText frame is visible it manages the watched
+	-- unit itself (OnLoad → UpdateDisplayedMessages, plus its own vehicle
+	-- events). Calling SetActiveUnit then would also synchronously flush
+	-- pending CT_UPDATE events into its OnEvent → AddMessage under our
+	-- taint — C++ event attribution is not affected by securecall — so
+	-- keep hands off a live frame.
+	local ct = _G.CombatText
+	if ct and type(ct.IsVisible) == "function" and ct:IsVisible() then return end
 	local unit = "player"
 	if UnitHasVehicleUI and UnitHasVehicleUI("player") then
 		unit = "vehicle"
 	end
-	-- Skip when already armed: SetActiveUnit can synchronously flush
-	-- pending CT_UPDATE events to every registered frame — a registered
-	-- Blizzard CombatText would run AddMessage on our (tainted) stack and
-	-- error on secret compares. When the unit isn't armed, Blizzard's
-	-- LoD addon typically never loaded, so no Blizzard frame is around
-	-- to receive the flush.
-	if type(C_CombatText.GetActiveUnit) == "function"
-		and C_CombatText.GetActiveUnit() == unit then return end
-	-- Untainted: arming the unit can synchronously flush pending
-	-- CT_UPDATE events to registered frames — Blizzard's CombatText
-	-- AddMessage errors on secret compares under addon taint.
-	if type(securecall) == "function" then
+	-- Prefer Blizzard's own Lua refresh when the LoD addon is loaded:
+	-- elevated via securecallfunction it runs in its own secure context,
+	-- so the internal SetActiveUnit and its synchronous CT_UPDATE flush
+	-- stay untainted for every frame registered to receive them (a hidden
+	-- CombatText early-returns anyway).
+	if ct and type(CombatText_UpdateDisplayedMessages) == "function" then
+		if type(securecallfunction) == "function" then
+			securecallfunction(CombatText_UpdateDisplayedMessages)
+		elseif type(securecall) == "function" then
+			securecall(CombatText_UpdateDisplayedMessages)
+		else
+			pcall(CombatText_UpdateDisplayedMessages)
+		end
+		return
+	end
+	-- Blizzard_CombatText never loaded: no Blizzard frame is registered
+	-- for CT_UPDATE, so the synchronous flush below can't reach its
+	-- OnEvent — only our own taint-tolerant handler receives it. The
+	-- GetActiveUnit compare is pcall'd because the return may be a secret
+	-- string on 12.x clients.
+	if type(C_CombatText.GetActiveUnit) == "function" then
+		local ok, cur = pcall(C_CombatText.GetActiveUnit)
+		if ok and cur == unit then return end
+	end
+	if type(securecallfunction) == "function" then
+		securecallfunction(C_CombatText.SetActiveUnit, unit)
+	elseif type(securecall) == "function" then
 		securecall(C_CombatText.SetActiveUnit, unit)
 	else
 		pcall(C_CombatText.SetActiveUnit, unit)

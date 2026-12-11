@@ -6386,6 +6386,7 @@ local PET_CRIT_KEYS = {
 	petCritDamageAfterimageIntensity=1, petCritDamageRumbleIntensity=1,
 	petCritDamageColor=1,
 	petCritDamageSchoolColors=1,
+	petCritDamageScreenShake=1, petCritDamageScreenShakeAmp=1, petCritDamageScreenShakeDur=1,
 }
 local PET_BUCKET_KEYS = {
 	outgoing = {
@@ -7039,7 +7040,7 @@ function ZSBT.BuildTab_Incoming()
 					local a = critBucketAnim("incoming", "damage")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
-				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"], school = L["School Themed"], shadow = L["Corruption"], frost = L["Snowflakes"], embers = L["Embers"], arcane = L["Arcane Motes"], holy = L["Glow & Sparkles"], nature = L["Leaves"] },
 				disabled = function()
 					return not (ZSBT.db.profile.incoming.critDamage and ZSBT.db.profile.incoming.critDamage.impactFx == true)
 				end,
@@ -7048,7 +7049,7 @@ function ZSBT.BuildTab_Incoming()
 				end,
 				set    = function(_, v)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
-					ZSBT.db.profile.incoming.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+					ZSBT.db.profile.incoming.critDamage.impactFxStyle = (v == "blood" or v == "school" or v == "shadow" or v == "frost" or v == "embers" or v == "arcane" or v == "holy" or v == "nature") and v or "crack"
 				end,
 			},
 			incomingCritImpactFxScale = {
@@ -7109,6 +7110,58 @@ function ZSBT.BuildTab_Incoming()
 				set   = function(_, v)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
 					ZSBT.db.profile.incoming.critDamage.impactFxAlpha = v
+				end,
+			},
+			incomingCritScreenShake = {
+				type  = "toggle",
+				name  = L["Screen Shake"],
+				desc  = L["Incoming damage crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+				order = 40,
+				width = "full",
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return cd and cd.screenShake == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.screenShake = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritScreenShakeAmp = {
+				type  = "range",
+				name  = L["Shake Strength"],
+				desc  = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+				order = 41, min = 0.1, max = 2.0, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return (cd and cd.screenShakeAmp) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.screenShakeAmp = v
+				end,
+			},
+			incomingCritScreenShakeDur = {
+				type  = "range",
+				name  = L["Shake Duration"],
+				desc  = L["How long each crit's camera shake lasts."],
+				order = 42, min = 0.1, max = 0.6, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return (cd and cd.screenShakeDur) or 0.25
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.screenShakeDur = v
 				end,
 			},
 			incomingCritDamageShockwaveIntensity = {
@@ -7616,22 +7669,6 @@ function ZSBT.BuildTab_Incoming()
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
-			incomingCritHealingSparkle = {
-				type  = "toggle",
-				name  = L["Crit Heal Sparkle"],
-				desc  = L["Adds a shimmering star sparkle around incoming critical heals."],
-				order = 40,
-				width = "full",
-				get   = function()
-					local ch = ZSBT.db.profile.incoming.critHealing
-					return not (ch and ch.critSparkle == false)
-				end,
-				set   = function(_, v)
-					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
-					ZSBT.db.profile.incoming.critHealing.critSparkle = v and true or false
-					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
-				end,
-			},
 			incomingCritHealingFontFace = {
 				type   = "select",
 				name   = L["Crit Font Face"],
@@ -7921,6 +7958,160 @@ function ZSBT.BuildTab_Incoming()
 					ZSBT.db.profile.incoming.critHealing.critFont = ZSBT.db.profile.incoming.critHealing.critFont or {}
 					ZSBT.db.profile.incoming.critHealing.critFont.scale = val
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritHealingScreenShake = {
+				type  = "toggle",
+				name  = L["Screen Shake"],
+				desc  = L["Incoming heal crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+				order = 40,
+				width = "full",
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return cd and cd.screenShake == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.screenShake = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritHealingScreenShakeAmp = {
+				type  = "range",
+				name  = L["Shake Strength"],
+				desc  = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+				order = 41, min = 0.1, max = 2.0, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return (cd and cd.screenShakeAmp) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.screenShakeAmp = v
+				end,
+			},
+			incomingCritHealingScreenShakeDur = {
+				type  = "range",
+				name  = L["Shake Duration"],
+				desc  = L["How long each crit's camera shake lasts."],
+				order = 42, min = 0.1, max = 0.6, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return (cd and cd.screenShakeDur) or 0.25
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.screenShakeDur = v
+				end,
+			},
+			incomingCritHealingImpactFx = {
+				type  = "toggle",
+				name  = L["Impact FX"],
+				desc  = L["Play a school-themed sprite burst at the moment of impact — flames, leaves, wisps, sparkles or bubbles."],
+				order = 43,
+				hidden = function()
+					local a = critBucketAnim("incoming", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.incoming.critHealing
+						and ZSBT.db.profile.incoming.critHealing.impactFx == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.impactFx = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			incomingCritHealingImpactFxStyle = {
+				type   = "select",
+				name   = L["Impact FX Style"],
+				desc   = L["Which sprite burst plays at the moment of impact — by school uses the heal's own school, or force a specific animation."],
+				order = 44,
+				hidden = function()
+					local a = critBucketAnim("incoming", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				values = { sparkle = L["Sparkle"], holy = L["Glow & Sparkles"], nature = L["Leaves"], bubbles = L["Bubbles"], sheen = L["Border Glow"] },
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFx == true)
+				end,
+				get    = function()
+					local st = ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFxStyle
+					if st == "splash" then st = "bubbles" end
+					return (st == "sparkle" or st == "holy" or st == "nature" or st == "bubbles" or st == "sheen") and st or "holy"
+				end,
+				set    = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.impactFxStyle = (v == "sparkle" or v == "holy" or v == "nature" or v == "bubbles" or v == "sheen") and v or "holy"
+				end,
+			},
+			incomingCritHealingImpactFxScale = {
+				type  = "range",
+				name  = L["Impact FX Scale"],
+				desc  = L["Size of the sprites relative to the crit text."],
+				order = 45, min = 0.5, max = 3.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("incoming", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFxScale) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.impactFxScale = v
+				end,
+			},
+			incomingCritHealingImpactFxDur = {
+				type  = "range",
+				name  = L["Impact FX Duration"],
+				desc  = L["How long the sprite burst lasts."],
+				order = 46, min = 0.3, max = 3.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("incoming", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFxDur) or 1.3
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.impactFxDur = v
+				end,
+			},
+			incomingCritHealingImpactFxAlpha = {
+				type  = "range",
+				name  = L["Impact FX Opacity"],
+				desc  = L["Opacity of the sprite burst."],
+				order = 47, min = 0.1, max = 1.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("incoming", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.incoming.critHealing and ZSBT.db.profile.incoming.critHealing.impactFxAlpha) or 0.95
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.impactFxAlpha = v
 				end,
 			},
 			critHealingEnabled = {
@@ -8532,7 +8723,7 @@ function ZSBT.BuildTab_Outgoing()
 					local a = critBucketAnim("outgoing", "damage")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
-				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"], school = L["School Themed"], shadow = L["Corruption"], frost = L["Snowflakes"], embers = L["Embers"], arcane = L["Arcane Motes"], holy = L["Glow & Sparkles"], nature = L["Leaves"] },
 				disabled = function()
 					return not (ZSBT.db.profile.outgoing.critDamage and ZSBT.db.profile.outgoing.critDamage.impactFx == true)
 				end,
@@ -8541,7 +8732,7 @@ function ZSBT.BuildTab_Outgoing()
 				end,
 				set    = function(_, v)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
-					ZSBT.db.profile.outgoing.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+					ZSBT.db.profile.outgoing.critDamage.impactFxStyle = (v == "blood" or v == "school" or v == "shadow" or v == "frost" or v == "embers" or v == "arcane" or v == "holy" or v == "nature") and v or "crack"
 				end,
 			},
 			critImpactFxScale = {
@@ -8602,6 +8793,58 @@ function ZSBT.BuildTab_Outgoing()
 				set   = function(_, v)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
 					ZSBT.db.profile.outgoing.critDamage.impactFxAlpha = v
+				end,
+			},
+			outgoingCritScreenShake = {
+				type  = "toggle",
+				name  = L["Screen Shake"],
+				desc  = L["Outgoing damage crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+				order = 40,
+				width = "full",
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return cd and cd.screenShake == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.screenShake = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			outgoingCritScreenShakeAmp = {
+				type  = "range",
+				name  = L["Shake Strength"],
+				desc  = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+				order = 41, min = 0.1, max = 2.0, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return (cd and cd.screenShakeAmp) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.screenShakeAmp = v
+				end,
+			},
+			outgoingCritScreenShakeDur = {
+				type  = "range",
+				name  = L["Shake Duration"],
+				desc  = L["How long each crit's camera shake lasts."],
+				order = 42, min = 0.1, max = 0.6, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return (cd and cd.screenShakeDur) or 0.25
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.screenShakeDur = v
 				end,
 			},
 			outgoingCritDamageShockwaveIntensity = {
@@ -9089,22 +9332,6 @@ function ZSBT.BuildTab_Outgoing()
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
-			outgoingCritHealingSparkle = {
-				type  = "toggle",
-				name  = L["Crit Heal Sparkle"],
-				desc  = L["Adds a shimmering star sparkle around outgoing critical heals."],
-				order = 40,
-				width = "full",
-				get   = function()
-					local ch = ZSBT.db.profile.outgoing.critHealing
-					return not (ch and ch.critSparkle == false)
-				end,
-				set   = function(_, v)
-					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
-					ZSBT.db.profile.outgoing.critHealing.critSparkle = v and true or false
-					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
-				end,
-			},
 			outgoingCritHealingFontFace = {
 				type   = "select",
 				name   = L["Crit Font Face"],
@@ -9410,6 +9637,160 @@ function ZSBT.BuildTab_Outgoing()
 				set = function(_, r, g, b)
 					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
 					ZSBT.db.profile.outgoing.critHealing.color = { r = r, g = g, b = b }
+				end,
+			},
+			outgoingCritHealingScreenShake = {
+				type  = "toggle",
+				name  = L["Screen Shake"],
+				desc  = L["Outgoing heal crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+				order = 40,
+				width = "full",
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return cd and cd.screenShake == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.screenShake = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			outgoingCritHealingScreenShakeAmp = {
+				type  = "range",
+				name  = L["Shake Strength"],
+				desc  = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+				order = 41, min = 0.1, max = 2.0, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return (cd and cd.screenShakeAmp) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.screenShakeAmp = v
+				end,
+			},
+			outgoingCritHealingScreenShakeDur = {
+				type  = "range",
+				name  = L["Shake Duration"],
+				desc  = L["How long each crit's camera shake lasts."],
+				order = 42, min = 0.1, max = 0.6, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return (cd and cd.screenShakeDur) or 0.25
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.screenShakeDur = v
+				end,
+			},
+			outgoingCritHealingImpactFx = {
+				type  = "toggle",
+				name  = L["Impact FX"],
+				desc  = L["Play a school-themed sprite burst at the moment of impact — flames, leaves, wisps, sparkles or bubbles."],
+				order = 43,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				get   = function()
+					return ZSBT.db.profile.outgoing.critHealing
+						and ZSBT.db.profile.outgoing.critHealing.impactFx == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.impactFx = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			outgoingCritHealingImpactFxStyle = {
+				type   = "select",
+				name   = L["Impact FX Style"],
+				desc   = L["Which sprite burst plays at the moment of impact — by school uses the heal's own school, or force a specific animation."],
+				order = 44,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				values = { sparkle = L["Sparkle"], holy = L["Glow & Sparkles"], nature = L["Leaves"], bubbles = L["Bubbles"], sheen = L["Border Glow"] },
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFx == true)
+				end,
+				get    = function()
+					local st = ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFxStyle
+					if st == "splash" then st = "bubbles" end
+					return (st == "sparkle" or st == "holy" or st == "nature" or st == "bubbles" or st == "sheen") and st or "holy"
+				end,
+				set    = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.impactFxStyle = (v == "sparkle" or v == "holy" or v == "nature" or v == "bubbles" or v == "sheen") and v or "holy"
+				end,
+			},
+			outgoingCritHealingImpactFxScale = {
+				type  = "range",
+				name  = L["Impact FX Scale"],
+				desc  = L["Size of the sprites relative to the crit text."],
+				order = 45, min = 0.5, max = 3.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFxScale) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.impactFxScale = v
+				end,
+			},
+			outgoingCritHealingImpactFxDur = {
+				type  = "range",
+				name  = L["Impact FX Duration"],
+				desc  = L["How long the sprite burst lasts."],
+				order = 46, min = 0.3, max = 3.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFxDur) or 1.3
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.impactFxDur = v
+				end,
+			},
+			outgoingCritHealingImpactFxAlpha = {
+				type  = "range",
+				name  = L["Impact FX Opacity"],
+				desc  = L["Opacity of the sprite burst."],
+				order = 47, min = 0.1, max = 1.0, step = 0.05,
+				hidden = function()
+					local a = critBucketAnim("outgoing", "heal")
+					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
+				end,
+				disabled = function()
+					return not (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFx == true)
+				end,
+				get   = function()
+					return (ZSBT.db.profile.outgoing.critHealing and ZSBT.db.profile.outgoing.critHealing.impactFxAlpha) or 0.95
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.impactFxAlpha = v
 				end,
 			},
 			critHealingEnabled = {
@@ -10003,7 +10384,7 @@ function ZSBT.BuildTab_Pets()
 					local a = critBucketAnim("pets", "pet")
 					return not (a == "Pow" or a == "Slam" or a == "ScreenPunch" or a == "Stomp" or a == "DropSlam")
 				end,
-				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"] },
+				values = { crack = L["Screen Crack"], blood = L["Blood Splatter"], school = L["School Themed"], shadow = L["Corruption"], frost = L["Snowflakes"], embers = L["Embers"], arcane = L["Arcane Motes"], holy = L["Glow & Sparkles"], nature = L["Leaves"] },
 				disabled = function()
 					return not (ZSBT.db.profile.pets.critDamage and ZSBT.db.profile.pets.critDamage.impactFx == true)
 				end,
@@ -10012,7 +10393,7 @@ function ZSBT.BuildTab_Pets()
 				end,
 				set    = function(_, v)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
-					ZSBT.db.profile.pets.critDamage.impactFxStyle = (v == "blood") and "blood" or "crack"
+					ZSBT.db.profile.pets.critDamage.impactFxStyle = (v == "blood" or v == "school" or v == "shadow" or v == "frost" or v == "embers" or v == "arcane" or v == "holy" or v == "nature") and v or "crack"
 				end,
 			},
 			petCritDamageImpactFxScale = {
@@ -10073,6 +10454,58 @@ function ZSBT.BuildTab_Pets()
 				set   = function(_, v)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
 					ZSBT.db.profile.pets.critDamage.impactFxAlpha = v
+				end,
+			},
+			petCritDamageScreenShake = {
+				type  = "toggle",
+				name  = L["Screen Shake"],
+				desc  = L["Pet crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+				order = 40,
+				width = "full",
+				get   = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return cd and cd.screenShake == true
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.screenShake = v and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
+			petCritDamageScreenShakeAmp = {
+				type  = "range",
+				name  = L["Shake Strength"],
+				desc  = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+				order = 41, min = 0.1, max = 2.0, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return (cd and cd.screenShakeAmp) or 1.0
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.screenShakeAmp = v
+				end,
+			},
+			petCritDamageScreenShakeDur = {
+				type  = "range",
+				name  = L["Shake Duration"],
+				desc  = L["How long each crit's camera shake lasts."],
+				order = 42, min = 0.1, max = 0.6, step = 0.05,
+				disabled = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return (cd and cd.screenShakeDur) or 0.25
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.screenShakeDur = v
 				end,
 			},
 			petCritDamageFontOutline = {
@@ -11701,12 +12134,12 @@ function ZSBT.BuildTab_Media()
 					local p = ZSBT.db and ZSBT.db.profile
 					local media = p and p.media
 					local v = media and media.soundChannel
-					if type(v) ~= "string" or v == "" then return "Master" end
+					if type(v) ~= "string" or v == "" then return "SFX" end
 					return v
 				end,
 				set = function(_, v)
 					ZSBT.db.profile.media = ZSBT.db.profile.media or {}
-					if type(v) ~= "string" or v == "" then v = "Master" end
+					if type(v) ~= "string" or v == "" then v = "SFX" end
 					ZSBT.db.profile.media.soundChannel = v
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,

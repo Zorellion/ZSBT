@@ -1086,7 +1086,9 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 		end
 		if kind == "heal" and evt.isCrit == true then
 			local ch = profOut and profOut.critHealing
-			if not ch or ch.critSparkle ~= false then
+			-- Sparkle is one of the heal crit's Impact FX styles now —
+			-- resident only when the picker explicitly selects it.
+			if ch and ch.impactFx == true and ch.impactFxStyle == "sparkle" then
 				meta.sparkle = true
 			end
 		end

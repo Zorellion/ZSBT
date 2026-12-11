@@ -1353,7 +1353,7 @@ function Addon:OnInitialize()
 				local media = p and p.media
 				local channel = media and media.soundChannel
 				if type(channel) ~= "string" or channel == "" then
-					channel = "Master"
+					channel = "SFX"
 				end
 				local _, handle = PlaySoundFile(path, channel)
 				return handle

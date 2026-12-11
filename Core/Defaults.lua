@@ -473,7 +473,7 @@ ZSBT.DEFAULTS = {
         -- Tab 8: Media
         ------------------------------------------------------------------------
         media = {
-            soundChannel = "Master",
+            soundChannel = "SFX",
             sounds = {
                 lowHealth     = "None",
                 cooldownReady = "None",
