@@ -54,6 +54,21 @@ mod.channels = {
 -- Bounded residual: under an active damage seal, a Consecration tick
 -- or Judgement landing inside the melee window can wear the seal's
 -- name — school + anchor alone cannot separate those.
+--
+-- Unsealed Wrath (1.60.1): melee hits store the active seal as an
+-- Echo stack (max 3); landing a hit with a DIFFERENT seal consumes
+-- them and rolls the stored seal's proc once per stack — up to 3
+-- same-name procs plus the active seal's own proc on that one hit.
+-- burst=4 admits the whole release; the per-anchor budget still
+-- caps a non-talented paladin at one proc per attack.
+-- nameOf's last-seen fallback: the stored seal is consumed by the
+-- releasing hit and can never aura-verify at wound time — but it is
+-- necessarily the LAST damage seal the player had active (Echoes
+-- only store the seal that was up while stacks built, and they live
+-- 15s), so the most recent verified seal names the released wounds.
+-- Releasing under an active DAMAGE seal names everything after the
+-- active one — the echo procs are indistinguishable from it at
+-- wound level (same bounded residual class as above).
 local DAMAGE_SEALS = {
 	["Seal of Righteousness"] = true,
 	["Seal of Command"] = true,
@@ -61,14 +76,26 @@ local DAMAGE_SEALS = {
 
 mod.procRiders = {
 	{
-		school = 2, minGap = 0.30,
+		-- school-32 too: the documented client anomaly reports paladin
+		-- seal/judgement wounds as shadow; released echoes are the same
+		-- class of hit and can misreport identically.
+		school = { 2, 32 }, burst = 4,
 		names = { "Seal of Righteousness", "Seal of Command" },
 		nameOf = function(self, t)
 			local find = C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
 			if type(find) ~= "function" then return nil end
 			for nm in pairs(DAMAGE_SEALS) do
 				local okA, a = pcall(find, "player", nm, "HELPFUL|PLAYER")
-				if okA and a ~= nil then return nm end
+				if okA and a ~= nil then
+					self._zsbtLastSealName = nm
+					self._zsbtLastSealAt = t
+					return nm
+				end
+			end
+			local nm, at = self._zsbtLastSealName, self._zsbtLastSealAt
+			if type(nm) == "string" and type(at) == "number"
+				and (t - at) < 16 then
+				return nm
 			end
 			return nil
 		end,

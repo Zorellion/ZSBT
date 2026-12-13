@@ -2987,6 +2987,7 @@ function Addon:HandleFilterCommand(argStr)
 	end
 	if input == "clear" or input == "reset" then
 		zb._userChoseAway = nil
+		zb._awayReminded = nil
 		zb._healAttempts = 0
 		zb._healRebuilds = 0
 		zb._popupShown = nil

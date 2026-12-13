@@ -505,6 +505,7 @@ L["Intimidation"] = true
 L["Item #"] = true
 L["Item ID "] = true
 L["Item ID: "] = true
+L["Jolt"] = true
 L["Keep crits inline with normal incoming/outgoing damage/healing flow (no crit scroll-area routing)."] = true
 L["Kick"] = true
 L["Kidney Shot"] = true
@@ -777,6 +778,8 @@ L["Restore shipped preset profiles (layouts) to their defaults. This only modifi
 L["Restored Blizzard Floating Combat Text settings."] = true
 L["Right-Click:"] = true
 L["Ring of Frost"] = true
+L["Rumble"] = true
+L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."] = true
 L["Route Incoming Crit Damage to a Different Scroll Area"] = true
 L["Route Incoming Crit Heals to a Different Scroll Area"] = true
 L["Route Outgoing Crit Damage to a Different Scroll Area"] = true
@@ -892,6 +895,8 @@ L["Show a notification when your stun/CC causes a target cast to stop (optional)
 L["Show draggable frames on screen for each scroll area. Drag to reposition, then lock to save."] = true
 L["Show generic fallback icons for incoming damage/heals when a specific spell icon cannot be resolved."] = true
 L["Show spell icons only when ZSBT can resolve a specific spell icon from a SpellID."] = true
+L["Shake Style"] = true
+L["Shudder"] = true
 L["Silence"] = true
 L["Similar Hits (xN, crits)"] = true
 L["Skull Bash"] = true

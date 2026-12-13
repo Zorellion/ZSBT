@@ -913,6 +913,7 @@ function ZB:Verify()
     if ok then
         ZB._lastWarnAt = nil
         ZB._healAttempts = 0
+        ZB._awayReminded = nil
         if was == false then
             say(("|cff66aaff[ZSBT]|r The '%s' combat log filter is active again — outgoing text restored.")
                 :format(FILTER_NAME))
@@ -935,10 +936,13 @@ function ZB:Verify()
             local whyText = tostring(why)
             if ZB._userChoseAway == true then
                 -- The user deliberately switched the combat log to a
-                -- different filter this session. Respect it: quiet
-                -- reminder only — no dialog, no re-select.
-                say(("|cffdd5555[ZSBT]|r Outgoing text is off — '%s' isn't the selected combat log filter.")
-                    :format(FILTER_NAME))
+                -- different filter this session. Respect it: one quiet
+                -- reminder per switch — no dialog, no re-select.
+                if not ZB._awayReminded then
+                    ZB._awayReminded = true
+                    say(("|cffdd5555[ZSBT]|r Outgoing text is off — '%s' isn't the selected combat log filter.")
+                        :format(FILTER_NAME))
+                end
             else
                 local healed = ZB:TryHealFilter()
                 ZB._healAttempts = (ZB._healAttempts or 0) + 1
@@ -1107,6 +1111,14 @@ local function keepFeedOn()
     end
 end
 
+-- Profile opt-in: treat combat-log quick-button switches as accidents
+-- (chat addons put the row where misclicks land). When on, clicks never
+-- flag _userChoseAway, so the normal heal path restores our filter.
+local function alwaysReselectFilter()
+    local g = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general
+    return type(g) == "table" and g.alwaysReselectFilter == true
+end
+
 function ZB:HookCombatLogWindow()
     if ZB._hookedLog then return true end
     local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
@@ -1123,7 +1135,15 @@ function ZB:HookCombatLogWindow()
             local cur = tonumber(_G.Blizzard_CombatLog_Filters
                 and _G.Blizzard_CombatLog_Filters.currentFilter)
             if idx and cur then
-                ZB._userChoseAway = (cur ~= idx)
+                if alwaysReselectFilter() then
+                    -- "Always restore" mode: treat every quick-button
+                    -- click as accidental — never flag a manual opt-out,
+                    -- so the next Verify heals the selection back.
+                    ZB._userChoseAway = false
+                else
+                    ZB._userChoseAway = (cur ~= idx)
+                end
+                if cur == idx then ZB._awayReminded = nil end
             end
             ZB:Verify()
         end)

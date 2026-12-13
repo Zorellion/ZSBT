@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.2.5-beta
+
+Beta build — unreleased work on top of 4.2.5.
+
+### Added
+- **Per-bucket Screen Shake styles** — every crit bucket's Screen Shake option now has a **Shake Style** dropdown next to Strength/Duration: **Rumble** (the classic left-right decayed wobble, unchanged default), **Jolt** (a single punch that snaps out and springs back with one overshoot), **Shudder** (summed incommensurate sines — gritty vibration instead of a clean wobble), and **Kick** (a fast downward camera dip via `FlipCameraPitch`; falls back to Jolt where that API is unavailable). Direction stays randomized per hit.
+
+### Fixed
+- **"Outgoing text is off" reminder nagged every 30s** — the one-quiet-reminder the manual-filter changelog promised was re-arming on the lost-filter throttle, so it printed on the switch and then every 30 seconds until `/reload`. It now prints once per switch-away, and re-arms whenever trust is restored — clicking back to ZBattleText, `/zsbt filter clear`, or an auto-heal — so a later switch still reminds once.
+- **Unsealed Wrath released hits not displaying (Forever paladin)** — the talent releases the *stored* seal's procs on a hit made under a different seal. The seal-proc claim path assumed the classic pattern: it could only name the *active* seal (a release under a non-damage seal got no claim at all) and admitted one claim per 0.3s while a 3-stack release fires up to four procs on one hit. `nameOf` now falls back to the last aura-verified damage seal inside the echo lifetime (the stored seal is always the last one the player had up), the claim budget is per-attack with a per-rider burst cap (4 for seals), and the rider accepts the client's documented school-32 misreport. Releasing under an active damage seal still names the echoes after the active seal — indistinguishable at wound level.
+
+### Added
+- **"Always Restore the ZBattleText Filter" toggle** (General → Outgoing Accuracy) — opt-in. With it on, every combat-log filter switch is treated as accidental: ZSBT re-selects its own filter on the next tick, so a misclicked quick-button can never leave outgoing text silently off for the session. Off by default — the manual-filter consent model is unchanged.
+
 ## 4.2.5
 
 ### Added

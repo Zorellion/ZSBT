@@ -3060,6 +3060,18 @@ critInlineHeader = {
 					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
 				end,
 			},
+			alwaysReselectFilter = {
+				type  = "toggle",
+				name  = L["Always Restore the ZBattleText Filter"],
+				desc  = L["Outgoing text needs the 'ZBattleText' combat log filter to be the selected one. Normally, clicking a different combat log quick button is treated as deliberate — outgoing text turns off until you switch back. Enable this to treat every quick-button click as an accident and silently re-select the filter, so outgoing text never goes quiet. Useful when another addon puts the buttons where misclicks land."],
+				order = 3.68,
+				width = "full",
+				get   = function() return ZSBT.db.profile.general.alwaysReselectFilter == true end,
+				set   = function(_, val)
+					ZSBT.db.profile.general.alwaysReselectFilter = val and true or false
+					LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+				end,
+			},
 
 			headerFont = {
 				type  = "header",
@@ -6387,6 +6399,7 @@ local PET_CRIT_KEYS = {
 	petCritDamageColor=1,
 	petCritDamageSchoolColors=1,
 	petCritDamageScreenShake=1, petCritDamageScreenShakeAmp=1, petCritDamageScreenShakeDur=1,
+	petCritDamageScreenShakeStyle=1,
 }
 local PET_BUCKET_KEYS = {
 	outgoing = {
@@ -6442,6 +6455,7 @@ local GENERAL_GROUP_KEYS = {
 	outgoing = {
 		outgoingOwnershipHelp=1, deadFeedMode=1, deadFeedModeReset=1,
 		provenNoLine=1, namePetMelee=1, showDotsOnOtherEnemies=1,
+		alwaysReselectFilter=1,
 	},
 }
 local GENERAL_DROP_KEYS = {
@@ -6479,6 +6493,7 @@ local GENERAL_ORDER = {
 	numbersHelp = 1, numberFormat = 2,
 	outgoingOwnershipHelp = 1, deadFeedMode = 2, deadFeedModeReset = 2.5,
 	provenNoLine = 3, namePetMelee = 4, showDotsOnOtherEnemies = 5,
+	alwaysReselectFilter = 6,
 }
 
 function ZSBT._groupGeneralArgs(args)
@@ -7162,6 +7177,25 @@ function ZSBT.BuildTab_Incoming()
 				set   = function(_, v)
 					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
 					ZSBT.db.profile.incoming.critDamage.screenShakeDur = v
+				end,
+			},
+			incomingCritScreenShakeStyle = {
+				type  = "select",
+				name  = L["Shake Style"],
+				desc  = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+				order = 40.5,
+				values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critDamage
+					return (cd and cd.screenShakeStyle) or "rumble"
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critDamage = ZSBT.db.profile.incoming.critDamage or {}
+					ZSBT.db.profile.incoming.critDamage.screenShakeStyle = v
 				end,
 			},
 			incomingCritDamageShockwaveIntensity = {
@@ -8012,6 +8046,25 @@ function ZSBT.BuildTab_Incoming()
 					ZSBT.db.profile.incoming.critHealing.screenShakeDur = v
 				end,
 			},
+			incomingCritHealingScreenShakeStyle = {
+				type  = "select",
+				name  = L["Shake Style"],
+				desc  = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+				order = 40.5,
+				values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+				disabled = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.incoming.critHealing
+					return (cd and cd.screenShakeStyle) or "rumble"
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.incoming.critHealing = ZSBT.db.profile.incoming.critHealing or {}
+					ZSBT.db.profile.incoming.critHealing.screenShakeStyle = v
+				end,
+			},
 			incomingCritHealingImpactFx = {
 				type  = "toggle",
 				name  = L["Impact FX"],
@@ -8845,6 +8898,25 @@ function ZSBT.BuildTab_Outgoing()
 				set   = function(_, v)
 					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
 					ZSBT.db.profile.outgoing.critDamage.screenShakeDur = v
+				end,
+			},
+			outgoingCritScreenShakeStyle = {
+				type  = "select",
+				name  = L["Shake Style"],
+				desc  = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+				order = 40.5,
+				values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critDamage
+					return (cd and cd.screenShakeStyle) or "rumble"
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critDamage = ZSBT.db.profile.outgoing.critDamage or {}
+					ZSBT.db.profile.outgoing.critDamage.screenShakeStyle = v
 				end,
 			},
 			outgoingCritDamageShockwaveIntensity = {
@@ -9691,6 +9763,25 @@ function ZSBT.BuildTab_Outgoing()
 					ZSBT.db.profile.outgoing.critHealing.screenShakeDur = v
 				end,
 			},
+			outgoingCritHealingScreenShakeStyle = {
+				type  = "select",
+				name  = L["Shake Style"],
+				desc  = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+				order = 40.5,
+				values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+				disabled = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.outgoing.critHealing
+					return (cd and cd.screenShakeStyle) or "rumble"
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.outgoing.critHealing = ZSBT.db.profile.outgoing.critHealing or {}
+					ZSBT.db.profile.outgoing.critHealing.screenShakeStyle = v
+				end,
+			},
 			outgoingCritHealingImpactFx = {
 				type  = "toggle",
 				name  = L["Impact FX"],
@@ -10506,6 +10597,25 @@ function ZSBT.BuildTab_Pets()
 				set   = function(_, v)
 					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
 					ZSBT.db.profile.pets.critDamage.screenShakeDur = v
+				end,
+			},
+			petCritDamageScreenShakeStyle = {
+				type  = "select",
+				name  = L["Shake Style"],
+				desc  = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+				order = 40.5,
+				values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+				disabled = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return not (cd and cd.screenShake == true)
+				end,
+				get   = function()
+					local cd = ZSBT.db.profile.pets.critDamage
+					return (cd and cd.screenShakeStyle) or "rumble"
+				end,
+				set   = function(_, v)
+					ZSBT.db.profile.pets.critDamage = ZSBT.db.profile.pets.critDamage or {}
+					ZSBT.db.profile.pets.critDamage.screenShakeStyle = v
 				end,
 			},
 			petCritDamageFontOutline = {

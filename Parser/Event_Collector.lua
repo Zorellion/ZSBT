@@ -3051,7 +3051,9 @@ end
 -- evidence bar for naming a wound: school matches the rider, a school-1
 -- wound landed within the anchor window (a weapon attack just happened),
 -- the target is not contested (a co-attacker's swing can't feed it), and
--- the rider's cadence cap admits another claim (one proc per attack).
+-- the rider's per-anchor claim budget admits another claim (r.burst,
+-- default 1 — release effects like Unsealed Wrath fire several same-sid
+-- procs off a single hit and declare a higher cap).
 local function pickProcRider(self, t, school)
 	local riders = ZSBT.ClassDB and ZSBT.ClassDB.ProcRiders
 		and ZSBT.ClassDB.ProcRiders()
@@ -3108,10 +3110,20 @@ local function pickProcRider(self, t, school)
 				end
 			end
 			if type(sid) == "number" then
-				local lastAt = last and last[sid]
-				if not (type(lastAt) == "number" and (t - lastAt) < (r.minGap or 0.30)) then
+				-- Claim budget resets on the anchor wound's identity: a new
+				-- school-1 emit is a new attack, which rolls new procs. burst
+				-- caps claims per attack so duplicate reports of one proc
+				-- still can't multi-display (cross-token twins are deduped
+				-- upstream; only distinct wounds reach here).
+				local rec = last and last[sid]
+				if type(rec) == "table" and rec.anchor == anchor then
+					if rec.n < (r.burst or 1) then
+						rec.n = rec.n + 1
+						return sid
+					end
+				else
 					if type(last) ~= "table" then last = {} ; self._procRiderLast = last end
-					last[sid] = t
+					last[sid] = { anchor = anchor, n = 1 }
 					return sid
 				end
 			end

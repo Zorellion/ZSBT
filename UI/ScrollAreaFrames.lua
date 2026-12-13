@@ -1119,7 +1119,9 @@ ZSBT.CameraShake = CameraShake
 
 local csFrame
 local csT0, csDur, csAmp, csCycles, csPhase = 0, 0, 0, 3, 1
-local csApplied = 0
+local csStyle = "rumble"
+local csPh2, csPh3 = 0, 0
+local csApplied, csAppliedPitch = 0, 0
 
 local function csFlip(deg)
 	if deg ~= 0 and type(FlipCameraYaw) == "function" then
@@ -1127,37 +1129,85 @@ local function csFlip(deg)
 	end
 end
 
+local function csFlipPitch(deg)
+	if deg ~= 0 and type(FlipCameraPitch) == "function" then
+		pcall(FlipCameraPitch, deg)
+	end
+end
+
+local function csOffsetYaw(p)
+	if csStyle == "jolt" then
+		-- Impulse + spring: fast attack to peak, then a damped cosine that
+		-- settles through zero with one overshoot — recoil, not wobble.
+		local attack = 0.12
+		if p < attack then
+			return csAmp * csPhase * (p / attack)
+		end
+		local p2 = (p - attack) / (1 - attack)
+		return csAmp * csPhase * math.exp(-4.5 * p2) * math.cos(2 * math.pi * 1.4 * p2)
+	end
+	if csStyle == "shudder" then
+		-- Summed incommensurate sines — noisy vibration instead of a clean
+		-- left-right wobble.
+		local s = math.sin(2 * math.pi * csCycles * p + csPhase * 2.1)
+			+ 0.55 * math.sin(2 * math.pi * csCycles * 2.37 * p + csPh2)
+			+ 0.30 * math.sin(2 * math.pi * csCycles * 4.61 * p + csPh3)
+		return csAmp * (s / 1.85) * (1 - p)
+	end
+	if csStyle == "kick" then return 0 end
+	-- rumble (default): the original decayed-sine yaw oscillation.
+	return csAmp * csPhase * math.sin(2 * math.pi * csCycles * p) * (1 - p)
+end
+
+local function csOffsetPitch(p)
+	if csStyle ~= "kick" then return 0 end
+	-- A fast downward dip that springs back — the "punch" axis.
+	return -csAmp * math.exp(-3.5 * p) * math.sin(math.pi * math.min(1, p * 1.6))
+end
+
 local function csOnUpdate()
 	local t = GetTime() - csT0
 	if t >= csDur then
 		csFlip(-csApplied)
-		csApplied = 0
+		csFlipPitch(-csAppliedPitch)
+		csApplied, csAppliedPitch = 0, 0
 		csAmp = 0
 		csFrame:Hide()
 		return
 	end
 	local p = t / csDur
-	local off = csAmp * csPhase * math.sin(2 * math.pi * csCycles * p) * (1 - p)
+	local off = csOffsetYaw(p)
 	local delta = off - csApplied
 	csFlip(delta)
 	csApplied = off
+	local poff = csOffsetPitch(p)
+	local pdelta = poff - csAppliedPitch
+	csFlipPitch(pdelta)
+	csAppliedPitch = poff
 end
 
--- Kick(ampDeg, durSec): starts or re-arms the shake. A retrigger keeps
+-- Kick(ampDeg, durSec, style): starts or re-arms the shake. A retrigger keeps
 -- the running offset (no snap) and takes the stronger amplitude, so a
 -- burst of crits reads as a sustained rumble instead of stacked kicks.
-function CameraShake:Kick(amp, dur)
-	if type(FlipCameraYaw) ~= "function" then return end
+-- Styles: rumble (default), jolt, shudder, kick (pitch; falls back to jolt
+-- when FlipCameraPitch is unavailable).
+function CameraShake:Kick(amp, dur, style)
+	local st = (style == "jolt" or style == "shudder" or style == "kick") and style or "rumble"
+	if st == "kick" and type(FlipCameraPitch) ~= "function" then st = "jolt" end
+	if st ~= "kick" and type(FlipCameraYaw) ~= "function" then return end
 	if not csFrame then
 		csFrame = CreateFrame("Frame")
 		csFrame:Hide()
 		csFrame:SetScript("OnUpdate", csOnUpdate)
 	end
+	csStyle = st
 	csAmp = math.max(amp or 0, csAmp)
 	csDur = math.max(dur or 0.25, 0.05)
 	csT0 = GetTime()
 	csCycles = 3 + math.random() * 2
 	csPhase = (math.random() < 0.5) and -1 or 1
+	csPh2 = math.random() * math.pi * 2
+	csPh3 = math.random() * math.pi * 2
 	csFrame:Show()
 end
 local function AE_StepCrack(ev)
@@ -1587,6 +1637,7 @@ local function AE_StepShake(ev)
 			at = at,
 			amp = clamp(cd.screenShakeAmp, 0.1, 2.0, 1.0),
 			dur = clamp(cd.screenShakeDur, 0.1, 0.6, 0.25),
+			style = type(cd.screenShakeStyle) == "string" and cd.screenShakeStyle or "rumble",
 		}
 		sh = ev._shakeArmed
 	end
@@ -1598,7 +1649,7 @@ local function AE_StepShake(ev)
 	end
 	if prog < sh.at then return end
 	ev._shakeArmed = false
-	CameraShake:Kick(sh.amp, sh.dur)
+	CameraShake:Kick(sh.amp, sh.dur, sh.style)
 end
 
 local function AE_StepSparkle(ev)

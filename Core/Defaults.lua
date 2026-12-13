@@ -37,6 +37,7 @@ ZSBT.DEFAULTS = {
 			damageMeterIncomingFallback = true,
 			autoAttackRestrictFallback = true,
 			forceCritsInline = false,
+			alwaysReselectFilter = false,
 			critsRidePath = true,
 			inlineCrit = {
 				scale = 1.12,
