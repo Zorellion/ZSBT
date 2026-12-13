@@ -3060,9 +3060,18 @@ local function pickProcRider(self, t, school)
 	if type(riders) ~= "table" then return nil end
 	if not (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)) then return nil end
 	local anchor = self._lastPhysWoundAt
-	if type(anchor) ~= "number" or (t - anchor) < 0 or (t - anchor) > 0.35 then
-		return nil
+	local anchored = type(anchor) == "number" and (t - anchor) >= 0 and (t - anchor) <= 0.35
+	-- Def-delivered emits bypass emit() and never stamp _lastPhysWoundAt —
+	-- on clients where every outgoing wound defers (Forever) the wound
+	-- anchor never populates and the rider can never claim. The swing
+	-- model is the same evidence: a real swing event or a predicted
+	-- cadence beat at t means a weapon attack just happened.
+	if not anchored then
+		anchor = nil
+		anchored = anySwingRecent(self, t)
+			or (self._swingPredictedNear and self:_swingPredictedNear(t, 0.35))
 	end
+	if not anchored then return nil end
 	if autoContested(self, t) then return nil end
 	local sb = ZSBT.Spellbook
 	local last = self._procRiderLast
@@ -3115,15 +3124,19 @@ local function pickProcRider(self, t, school)
 				-- caps claims per attack so duplicate reports of one proc
 				-- still can't multi-display (cross-token twins are deduped
 				-- upstream; only distinct wounds reach here).
+				-- Budget key: the wound-anchor timestamp when one exists,
+				-- else a 0.2s time bucket — same-frame release wounds share
+				-- a budget under a swing-model anchor too.
+				local akey = anchor or math.floor(t / 0.2)
 				local rec = last and last[sid]
-				if type(rec) == "table" and rec.anchor == anchor then
+				if type(rec) == "table" and rec.anchor == akey then
 					if rec.n < (r.burst or 1) then
 						rec.n = rec.n + 1
 						return sid
 					end
 				else
 					if type(last) ~= "table" then last = {} ; self._procRiderLast = last end
-					last[sid] = { anchor = anchor, n = 1 }
+					last[sid] = { anchor = akey, n = 1 }
 					return sid
 				end
 			end

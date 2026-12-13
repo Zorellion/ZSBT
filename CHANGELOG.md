@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.2.5.1-beta
+
+Beta build — second iteration on top of 4.2.5.
+
+### Fixed
+- **Seal procs could never claim a name on Forever** — the proc-rider melee anchor only stamps inside `emit()` for proven-own physical wounds, but Forever delivers every outgoing wound through the deferred path which bypasses `emit()`, so the anchor never populated and `pickProcRider` could not run at all. The anchor now also accepts the swing model — a real swing event or a predicted cadence beat at the wound's time is the same evidence ("a weapon attack just happened") — and the per-attack claim budget keys to a time bucket when no wound-anchor exists. This is what lets Unsealed Wrath's released echoes (and everyday seal procs) actually claim under 4.2.5-beta's naming logic.
+- **Seal of Fury was missing from the damage-seal set** — on Forever it procs Holy damage on *every* melee hit (plus a shield-equipped absorb rider), so its live procs couldn't name and Echo-of-Fury releases had no last-seen candidate. Added to the rider's damage seals.
+
 ## 4.2.5-beta
 
 Beta build — unreleased work on top of 4.2.5.

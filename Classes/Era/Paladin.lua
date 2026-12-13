@@ -69,9 +69,14 @@ mod.channels = {
 -- Releasing under an active DAMAGE seal names everything after the
 -- active one — the echo procs are indistinguishable from it at
 -- wound level (same bounded residual class as above).
+-- Fury belongs here: on Forever it procs per-swing Holy like
+-- Righteousness (plus a shield-equipped absorb rider). school-4
+-- (fire) wounds near a swing are weapon-enchant class procs, not
+-- seals — deliberately not in the school set.
 local DAMAGE_SEALS = {
 	["Seal of Righteousness"] = true,
 	["Seal of Command"] = true,
+	["Seal of Fury"] = true,
 }
 
 mod.procRiders = {
@@ -80,7 +85,7 @@ mod.procRiders = {
 		-- seal/judgement wounds as shadow; released echoes are the same
 		-- class of hit and can misreport identically.
 		school = { 2, 32 }, burst = 4,
-		names = { "Seal of Righteousness", "Seal of Command" },
+		names = { "Seal of Righteousness", "Seal of Command", "Seal of Fury" },
 		nameOf = function(self, t)
 			local find = C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName
 			if type(find) ~= "function" then return nil end
