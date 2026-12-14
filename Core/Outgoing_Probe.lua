@@ -516,7 +516,25 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
         local mc = m and m.color
         local color = (type(mc) == "table") and mc
             or {r = 0.70, g = 0.70, b = 0.70}
-        local meta = { probe = true, kind = kind }
+        local meta = { probe = true, kind = kind, spellId = evt.spellId }
+        if mt and m and type(m.icon) == "table" and m.icon[mt] == true
+            and ZSBT.ResolveMissIcon then
+            -- DODGE/PARRY/BLOCK from an auto class are white-swing avoids
+            -- -> melee marker. Feeding the claimed sid through would misname
+            -- a parried swing after the last cast, so melee avoids suppress
+            -- it. A no-auto class's unclaimed avoid is a dodged spell ->
+            -- its type glyph.
+            local vetoesAuto = ZSBT.ClassDB and ZSBT.ClassDB.VetoAuto
+                and ZSBT.ClassDB.VetoAuto() or false
+            local meleeAvoid = (mt == "DODGE" or mt == "PARRY" or mt == "BLOCK")
+                and not vetoesAuto
+            meta.spellIcon = ZSBT.ResolveMissIcon(mt,
+                (not meleeAvoid) and evt.spellId or nil, meleeAvoid)
+        end
+        if mt and m and type(m.sound) == "table" and m.sound[mt] == true then
+            local key = type(m.soundKey) == "table" and m.soundKey[mt]
+            if key and ZSBT.PlayLSMSound then ZSBT.PlayLSMSound(key) end
+        end
         if ZSBT.DisplayText then
             ZSBT.DisplayText(area, missText, color, meta)
         elseif ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then

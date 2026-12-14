@@ -8,7 +8,7 @@ local ADDON_NAME, ZSBT = ...
 ------------------------------------------------------------------------
 -- Version & Identity
 ------------------------------------------------------------------------
-ZSBT.VERSION = "4.2.5.1-beta"
+ZSBT.VERSION = "4.2.6"
 ZSBT.ADDON_TITLE = "Zore's Scrolling Battle Text"
 ZSBT.ADDON_SHORT = "ZSBT"
 ZSBT.ADDON_AUTHOR = "Zorellion"
@@ -752,6 +752,7 @@ function ZSBT.NormalizeMissSubtype(s)
     if type(s) ~= "string" or s == "" then return nil end
     local u = s:upper():gsub("MISSED$", "MISS")
         :gsub("DODGED$", "DODGE"):gsub("PARRIED$", "PARRY")
+        :gsub("RESISTED$", "RESIST"):gsub("ABSORBED$", "ABSORB")
     for _, k in ipairs(ZSBT.MISS_SUBTYPES) do
         local n = #k
         if u == k or (u:sub(-n) == k and u:sub(-n - 1, -n - 1) == "_") then
@@ -759,4 +760,42 @@ function ZSBT.NormalizeMissSubtype(s)
         end
     end
     return nil
+end
+
+-- Decorative per-type icons for misses. Incoming misses carry no spell
+-- data at all and outgoing claims sometimes fail — these are honest type
+-- markers, never the real spell. Ids are spell references resolved
+-- through CleanSpellIcon, so a client that doesn't know one simply falls
+-- back to the generic combat icon.
+ZSBT.MISS_GLYPH_SPELLS = {
+    DODGE   = 5277,    -- Evasion
+    PARRY   = 14251,   -- Riposte
+    BLOCK   = 2565,    -- Shield Block
+    RESIST  = 2139,    -- Counterspell
+    ABSORB  = 17,      -- Power Word: Shield
+    EVADE   = 2983,    -- Sprint
+    IMMUNE  = 642,     -- Divine Shield
+    REFLECT = 8177,    -- Grounding Totem
+    DEFLECT = 19503,   -- Scatter Shot
+    -- MISS intentionally has no glyph: an unclaimed "Miss" means we know
+    -- nothing about the attack — the generic icon says exactly that.
+}
+ZSBT.MISS_MELEE_SPELL_ID = 6603   -- Auto Attack (white-swing avoid marker)
+ZSBT.MISS_GENERIC_ICON   = 132223 -- same generic-combat art as the damage fallback
+
+-- Resolve the icon a miss event should wear.
+--   claimed spellId  -> the real spell icon
+--   meleeAvoid       -> the auto-attack marker (a swing was avoided, not
+--                       a spell — never name it after a recent cast)
+--   otherwise        -> the subtype's decorative glyph
+-- Every path falls through to the generic icon when resolution fails.
+function ZSBT.ResolveMissIcon(subtype, spellId, meleeAvoid)
+    local csi = ZSBT.CleanSpellIcon
+    local tex = csi and spellId and csi(spellId)
+    if tex then return tex end
+    if meleeAvoid then
+        return (csi and csi(ZSBT.MISS_MELEE_SPELL_ID)) or ZSBT.MISS_GENERIC_ICON
+    end
+    local g = subtype and ZSBT.MISS_GLYPH_SPELLS[subtype]
+    return (g and csi and csi(g)) or ZSBT.MISS_GENERIC_ICON
 end

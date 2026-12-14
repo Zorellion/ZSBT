@@ -8,7 +8,7 @@
 
 ## Author: Zorellion
 
-## Version: 4.2.5.1-beta
+## Version: 4.2.6
 
 ## SavedVariables: ZSBTDB
 

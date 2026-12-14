@@ -6333,10 +6333,9 @@ ZSBT._BUCKET_ORDER = {
 	},
 	incomingMisses = {
 		"damageShowMisses", "missScrollArea", "missColor",
-		"missHiddenHeader",
-		"missHide_DODGE", "missHide_MISS", "missHide_PARRY", "missHide_BLOCK",
-		"missHide_RESIST", "missHide_ABSORB", "missHide_EVADE",
-		"missHide_IMMUNE", "missHide_REFLECT", "missHide_DEFLECT",
+		"missGroup_DODGE", "missGroup_MISS", "missGroup_PARRY", "missGroup_BLOCK",
+		"missGroup_RESIST", "missGroup_ABSORB", "missGroup_EVADE",
+		"missGroup_IMMUNE", "missGroup_REFLECT", "missGroup_DEFLECT",
 	},
 	outgoingDamage = {
 		"damageEnabled", "damageScrollArea",
@@ -6352,10 +6351,9 @@ ZSBT._BUCKET_ORDER = {
 	},
 	outgoingMisses = {
 		"damageShowMisses", "missScrollArea", "missColor",
-		"missHiddenHeader",
-		"missHide_DODGE", "missHide_MISS", "missHide_PARRY", "missHide_BLOCK",
-		"missHide_RESIST", "missHide_ABSORB", "missHide_EVADE",
-		"missHide_IMMUNE", "missHide_REFLECT", "missHide_DEFLECT",
+		"missGroup_DODGE", "missGroup_MISS", "missGroup_PARRY", "missGroup_BLOCK",
+		"missGroup_RESIST", "missGroup_ABSORB", "missGroup_EVADE",
+		"missGroup_IMMUNE", "missGroup_REFLECT", "missGroup_DEFLECT",
 	},
 	petIncomingDamage = {
 		"showIncomingDamage", "incomingDamageScrollArea",
@@ -6686,32 +6684,112 @@ function ZSBT._MissBucketExtras(direction)
 				p.misses.color = { r = r, g = g, b = b }
 			end,
 		},
-		missHiddenHeader = {
-			type  = "header",
-			name  = L["Hidden Types"],
-			order = 7,
-		},
 	}
+	local function missesOff()
+		local p = ZSBT.db.profile[prof]
+		return not (p and p.damage and p.damage.showMisses ~= false)
+	end
+	local function typeShown(sub)
+		local p = ZSBT.db.profile[prof]
+		local h = p and p.misses and p.misses.hidden
+		return not (type(h) == "table" and h[sub] == true)
+	end
 	for i, sub in ipairs(MISS_HIDDEN_TYPES) do
-		args["missHide_" .. sub] = {
-			type   = "toggle",
+		-- Each type gets a bordered section. Its toggle inverts the stored
+		-- misses.hidden flag: ON = displayed (default), OFF = hidden. The
+		-- Icon/Sound controls only exist inside a shown type's section.
+		args["missGroup_" .. sub] = {
+			type   = "group",
+			inline = true,
 			name   = L[MISS_TYPE_LABELS[sub]],
-			desc   = L["Never display this type of miss or avoid."],
-			width  = "full",
-			order  = 8 + i,
-			get    = function()
-				local p = ZSBT.db.profile[prof]
-				local h = p and p.misses and p.misses.hidden
-				return type(h) == "table" and h[sub] == true
-			end,
-			set    = function(_, val)
-				local p = ZSBT.db.profile[prof]
-				p.misses = p.misses or {}
-				p.misses.hidden = type(p.misses.hidden) == "table"
-					and p.misses.hidden or {}
-				if val then p.misses.hidden[sub] = true
-				else p.misses.hidden[sub] = nil end
-			end,
+			order  = 10 + i * 10,
+			hidden = missesOff,
+			args   = {
+				show = {
+					type  = "toggle",
+					name  = L["Show"] .. " " .. L[MISS_TYPE_LABELS[sub]],
+					desc  = L["Display this type of miss or avoid."],
+					width = "normal",
+					order = 1,
+					get   = function() return typeShown(sub) end,
+					set   = function(_, val)
+						local p = ZSBT.db.profile[prof]
+						p.misses = p.misses or {}
+						p.misses.hidden = type(p.misses.hidden) == "table"
+							and p.misses.hidden or {}
+						if val then p.misses.hidden[sub] = nil
+						else p.misses.hidden[sub] = true end
+					end,
+				},
+				icon = {
+					type   = "toggle",
+					name   = L["Icon"],
+					desc   = L["Show an icon with this miss type — the spell's icon when known, otherwise a type marker."],
+					width  = "half",
+					order  = 2,
+					hidden = function() return not typeShown(sub) end,
+					get    = function()
+						local p = ZSBT.db.profile[prof]
+						local ic = p and p.misses and p.misses.icon
+						return type(ic) == "table" and ic[sub] == true
+					end,
+					set    = function(_, val)
+						local p = ZSBT.db.profile[prof]
+						p.misses = p.misses or {}
+						p.misses.icon = type(p.misses.icon) == "table"
+							and p.misses.icon or {}
+						if val then p.misses.icon[sub] = true
+						else p.misses.icon[sub] = nil end
+					end,
+				},
+				sound = {
+					type   = "toggle",
+					name   = L["Sound"],
+					desc   = L["Play a sound when this miss type shows."],
+					width  = "half",
+					order  = 3,
+					hidden = function() return not typeShown(sub) end,
+					get    = function()
+						local p = ZSBT.db.profile[prof]
+						local s = p and p.misses and p.misses.sound
+						return type(s) == "table" and s[sub] == true
+					end,
+					set    = function(_, val)
+						local p = ZSBT.db.profile[prof]
+						p.misses = p.misses or {}
+						p.misses.sound = type(p.misses.sound) == "table"
+							and p.misses.sound or {}
+						if val then p.misses.sound[sub] = true
+						else p.misses.sound[sub] = nil end
+					end,
+				},
+				soundKey = {
+					type   = "select",
+					name   = L["Sound"],
+					desc   = L["Sound played for this miss type."],
+					width  = "normal",
+					order  = 4,
+					values = function() return (ZSBT.BuildSoundDropdown and ZSBT.BuildSoundDropdown()) or { ["None"] = L["None"] } end,
+					hidden = function()
+						if not typeShown(sub) then return true end
+						local p = ZSBT.db.profile[prof]
+						local s = p and p.misses and p.misses.sound
+						return not (type(s) == "table" and s[sub] == true)
+					end,
+					get    = function()
+						local p = ZSBT.db.profile[prof]
+						local k = p and p.misses and p.misses.soundKey
+						return (type(k) == "table" and k[sub]) or "None"
+					end,
+					set    = function(_, val)
+						local p = ZSBT.db.profile[prof]
+						p.misses = p.misses or {}
+						p.misses.soundKey = type(p.misses.soundKey) == "table"
+							and p.misses.soundKey or {}
+						p.misses.soundKey[sub] = val
+					end,
+				},
+			},
 		}
 	end
 	return args

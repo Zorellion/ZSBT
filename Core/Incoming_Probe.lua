@@ -477,6 +477,17 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
             spellId = sid,
             traceId = evt.traceId,
         }
+        -- Incoming dodge/parry/block mean a swing was avoided — the melee
+        -- marker; other types fall back to their decorative glyph.
+        if mt and m and type(m.icon) == "table" and m.icon[mt] == true
+            and ZSBT.ResolveMissIcon then
+            local meleeAvoid = (mt == "DODGE" or mt == "PARRY" or mt == "BLOCK")
+            meta.spellIcon = ZSBT.ResolveMissIcon(mt, sid, meleeAvoid)
+        end
+        if mt and m and type(m.sound) == "table" and m.sound[mt] == true then
+            local key = type(m.soundKey) == "table" and m.soundKey[mt]
+            if key and ZSBT.PlayLSMSound then ZSBT.PlayLSMSound(key) end
+        end
         if ZSBT.DisplayText then
             ZSBT.DisplayText(area, missText, color, meta)
         elseif ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
