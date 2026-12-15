@@ -84,6 +84,12 @@ local function EmitToDisplay(area, text, color, meta)
 	if Addon and Addon.Dbg then
 		Addon:Dbg("incoming", 4, "EMIT", area, meta and meta.kind, meta and meta.targetName, meta and meta.spellId, text)
 	end
+	local zD = ZSBT.ZBattleText
+	if zD and zD.FileLog and ZSBT._ucDropTrace == true then
+		zD:FileLog("INC_DSP area=%s kind=%s school=%s txtT=%s",
+			tostring(area), tostring(meta and meta.kind),
+			tostring(meta and meta.school), tostring(type(text)))
+	end
 
     if ZSBT.DisplayText then
         ZSBT.DisplayText(area, text, color, meta)
@@ -483,6 +489,7 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
             and ZSBT.ResolveMissIcon then
             local meleeAvoid = (mt == "DODGE" or mt == "PARRY" or mt == "BLOCK")
             meta.spellIcon = ZSBT.ResolveMissIcon(mt, sid, meleeAvoid)
+            meta.iconSide = (m and m.iconSide) or prof.iconSide
         end
         if mt and m and type(m.sound) == "table" and m.sound[mt] == true then
             local key = type(m.soundKey) == "table" and m.soundKey[mt]
@@ -511,6 +518,14 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
     end
 
     local displayText, isTainted = ZSBT.ResolveDisplayAmount(evt.amount, evt.amountText, kind)
+    if ZSBT._ucDropTrace == true then
+        local zD = ZSBT.ZBattleText
+        if zD and zD.FileLog then
+            zD:FileLog("INC_PROBE kind=%s school=%s pipe=%s dispT=%s",
+                tostring(kind), tostring(evt.schoolMask),
+                tostring(rawPipeValue ~= nil), tostring(type(displayText)))
+        end
+    end
     if type(displayText) == "nil" and rawPipeValue == nil then return end
 
     -- Apply thresholds: use raw pipe value if it's a clean number,
@@ -790,7 +805,7 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
         -- Name fallback: rank-specific ids (era clients) can fail every
         -- texture API even when the spell is real — resolve the book's
         -- canonical sid by name before giving up to the generic icon.
-        if allowResolved and not meta.spellIcon and evt.spellName then
+        if allowResolved and not meta.spellIcon and ZSBT.IsSafeString(evt.spellName) then
             local sb = ZSBT.Spellbook
             local bsid = sb and sb.IdForName and sb:IdForName(evt.spellName)
             local tex = bsid and ZSBT.CleanSpellIcon and ZSBT.CleanSpellIcon(bsid)

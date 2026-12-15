@@ -530,6 +530,7 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
                 and not vetoesAuto
             meta.spellIcon = ZSBT.ResolveMissIcon(mt,
                 (not meleeAvoid) and evt.spellId or nil, meleeAvoid)
+            meta.iconSide = (m and m.iconSide) or prof.iconSide
         end
         if mt and m and type(m.sound) == "table" and m.sound[mt] == true then
             local key = type(m.soundKey) == "table" and m.soundKey[mt]

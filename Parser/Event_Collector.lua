@@ -1387,8 +1387,16 @@ local function boundedDotPeriod(self, spellId, entry)
 	local prof = ZSBT.db and ZSBT.db.profile
 	local learned = (rec and type(rec.period) == "number" and rec.period > 0 and rec.period)
 		or (prof and prof.learnedDotPeriods and prof.learnedDotPeriods[spellId])
+	-- Era clients (Forever) never haste dot ticks: the declared period IS
+	-- the period, so learning may only absorb latency jitter. The wide
+	-- retail band let a poisoned 3.54 replace Siphon Life's 3.0 — every
+	-- tick then failed cadence (outgoing ticks dropped, heals unnamed).
+	local lo, hi = 0.7, 1.4
+	if ZSBT.ClassDB and ZSBT.ClassDB.IsForever and ZSBT.ClassDB.IsForever() then
+		lo, hi = 0.9, 1.1
+	end
 	if type(learned) == "number" and learned > 0
-		and (not trusted or (learned >= decl * 0.7 and learned <= decl * 1.4)) then
+		and (not trusted or (learned >= decl * lo and learned <= decl * hi)) then
 		return learned
 	end
 	return decl
@@ -1438,6 +1446,24 @@ local function dotCadenceOk(self, t, spellId)
 		if dt >= (fd + iv * 0.4) and dt <= (fd + iv * 3.0) then
 			st[spellId] = { lastAt = t }
 			return true
+		end
+		-- Re-acquire on the application phase (the picker's own anchor,
+		-- dotCadencePredict): lastAt only exists after a CLAIMED tick, so
+		-- a dot whose early ticks went unclaimed (applied before a reload,
+		-- ambiguous beats, a wand-veto stretch) or whose record went stale
+		-- could never re-enter — every later tick failed here until recast.
+		local dur = entry and ZSBT.ClassDB
+			and ZSBT.ClassDB.EntryField(entry, "duration", nil) or nil
+		local life = (type(dur) == "number" and dur > 0) and (dur * 1.1 + iv)
+			or PERIODIC_OUTGOING_WINDOW_SEC
+		if dt > (fd + iv * 3.0) and dt <= fd + life then
+			local jit = (entry and ZSBT.ClassDB
+				and ZSBT.ClassDB.EntryField(entry, "tolerance", 0.45)) or 0.45
+			local phase = (dt - fd) % iv
+			if phase <= jit or phase >= (iv - jit) then
+				st[spellId] = { lastAt = t }
+				return true
+			end
 		end
 		return false
 	end
@@ -1510,6 +1536,143 @@ local HOT_LINE_WINDOW = 0.30
 -- partyN tokens) share a UC timestamp; distinct heals to the same unit
 -- are spaced far wider than this.
 local HEAL_ALIAS_WINDOW = 0.12
+
+-- Self-heal naming. UNIT_COMBAT("player") HEAL carries no source, so a
+-- heal is only named when the player's OWN readable state proves it:
+-- a drain channel live right now, a heal cast on ourselves moments ago,
+-- or a drain dot / own hot on us whose tick beat lands on the heal.
+-- Anything else (party healers, unknown sources) keeps the fallback icon.
+-- One file-scope local: this chunk sits at the 200-local ceiling.
+local SelfHeal = { CAST_WINDOW = 1.0 }
+
+-- "caster" = the spell heals whoever cast it (Death Coil-style drains),
+-- "target" = it heals its target (only ours when cast on ourselves).
+function SelfHeal.kind(spellId)
+	local desc
+	if C_Spell and C_Spell.GetSpellDescription then
+		local ok, d = pcall(C_Spell.GetSpellDescription, spellId)
+		if ok and ZSBT.IsSafeString(d) and d ~= "" then desc = d:lower() end
+	end
+	if desc then
+		local healthy = desc:find("health", 1, true) ~= nil
+		if desc:find("in health", 1, true) or (healthy and (desc:find("to the caster", 1, true)
+			or desc:find("caster gains", 1, true) or desc:find("you gain", 1, true))) then
+			return "caster"
+		end
+		if desc:find("heal", 1, true) or desc:find("restores", 1, true) then
+			return "target"
+		end
+		return nil
+	end
+	local sb = ZSBT.Spellbook
+	local rec = sb and sb.Entry and sb:Entry(spellId)
+	return (rec and rec.heals == true) and "target" or nil
+end
+
+-- Was this cast aimed at the player? The SENT record carries the
+-- press-time target; no usable target means a self-cast (items, self-only
+-- spells, or a heal pressed with a hostile/no target auto-self-casts).
+function SelfHeal.targetIsSelf(self, spellId, guid)
+	local function isMe(u)
+		if not UnitIsUnit then return false end
+		local ok, r = pcall(UnitIsUnit, u, "player")
+		if not ok then return false end
+		local okC, eq = pcall(_secTrue, r)
+		return okC and eq == true
+	end
+	local tgt
+	local sent = self._sentCasts
+	if type(sent) == "table" then
+		for i = #sent, 1, -1 do
+			local e = sent[i]
+			if e.spellId == spellId or (guid ~= nil and e.guid ~= nil and e.guid == guid) then
+				tgt = e.target
+				break
+			end
+		end
+	end
+	-- (`api and pcall(api, ...)` would truncate pcall to one return.)
+	local function call(api, ...)
+		if not api then return nil end
+		local ok, v = pcall(api, ...)
+		if ok then return v end
+		return nil
+	end
+	if ZSBT.IsSafeString(tgt) and tgt ~= "" then
+		if call(UnitExists, tgt) == true then return isMe(tgt) end
+		return tgt == safeUnitName("player")
+	end
+	if call(UnitExists, "target") ~= true then return true end
+	if isMe("target") then return true end
+	return call(UnitCanAttack, "player", "target") == true
+end
+
+-- Returns live, endAt (seconds) when the client reports a channel.
+function SelfHeal.channelState()
+	if not UnitChannelInfo then return true, nil end
+	local ok, name, _, _, _, endMS = pcall(UnitChannelInfo, "player")
+	if not (ok and name ~= nil) then return false, nil end
+	return true, (ZSBT.IsSafeNumber(endMS) and endMS > 0) and endMS / 1000 or nil
+end
+
+-- Returns spellId, how ("chan" | "cast" | "tick"), or nil.
+function SelfHeal.resolve(self, t)
+	local cdb = ZSBT.ClassDB
+	if not cdb then return nil end
+	local ch = self._channel
+	if type(ch) == "table" and type(ch.spellId) == "number"
+		and type(ch.untilAt) == "number" and t <= ch.untilAt
+		and t >= (ch.startedAt or 0) and cdb.ChannelMatch then
+		local ce = cdb.ChannelMatch(ch.spellId)
+		if ce and ce.drains == true then
+			local iv = (type(ch.interval) == "number" and ch.interval > 0) and ch.interval or 1
+			-- One channel tick per interval: a second heal inside the same
+			-- beat is something else (a drain dot ticking mid-channel) and
+			-- falls through to the tick matcher instead of wearing the
+			-- channel's name.
+			local fresh = not (type(ch.lastHealAt) == "number"
+				and (t - ch.lastHealAt) < iv * 0.6)
+			local live, endAt = SelfHeal.channelState()
+			if live then ch.liveEndAt = endAt or t end
+			if fresh and (live or (type(ch.liveEndAt) == "number"
+				and t <= ch.liveEndAt + iv + 0.3)) then
+				ch.lastHealAt = t
+				return ch.spellId, "chan"
+			end
+		end
+	end
+	local sc = self._selfHealCast
+	if type(sc) == "table" then
+		local dt = t - sc.at
+		if dt >= 0 and dt <= SelfHeal.CAST_WINDOW then
+			self._selfHealCast = nil
+			return sc.sid, "cast"
+		end
+		if dt > SelfHeal.CAST_WINDOW then self._selfHealCast = nil end
+	end
+	-- Tick sources: exactly one candidate on its beat, or nothing.
+	local pick, n = nil, 0
+	if type(self._dotAppliedAt) == "table" and cdb.DotEntry then
+		for sid in pairs(self._dotAppliedAt) do
+			local e = cdb.DotEntry(sid)
+			if e and e.drains == true and dotCadencePredict(self, t, sid) then
+				pick, n = sid, n + 1
+			end
+		end
+	end
+	if type(self._hotRecs) == "table" then
+		for sid, r in pairs(self._hotRecs) do
+			if r.onSelf == true and t >= r.appliedAt and t <= r.expiresAt then
+				local ph = (t - r.appliedAt) % r.interval
+				if ph <= HOT_PHASE_JITTER or ph >= (r.interval - HOT_PHASE_JITTER) then
+					pick, n = sid, n + 1
+				end
+			end
+		end
+	end
+	if n == 1 then return pick, "tick" end
+	return nil
+end
 
 -- Unit identity for alias dedup: GUID when it resolves, unit name as
 -- fallback (soft-target tokens may not expose a GUID). Either matching
@@ -2575,7 +2738,26 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 	-- dot tick (the derived NOT: ranged line => not-periodic). A tick
 	-- line still wins a same-instant collision (real tick + real shot).
 	-- includeConsumed: the shot's own claim may have eaten the line.
-	if tickLine == nil and self._wandSid ~= nil
+	-- Live-session gate (same windows as the shot/claim paths): the wand
+	-- family stamp is never cleared, so without it one wand volley vetoed
+	-- every later dot/channel tick for the session — in source mode every
+	-- MINE line reads as "ranged" evidence (Drain Life named on the first
+	-- channel, generic on every channel after the player had wanded).
+	local wandLive = false
+	if self._wandSid ~= nil then
+		local swAt = self._swingAt and self._swingAt.ranged
+		wandLive = (type(self._wandAt) == "number" and (t - self._wandAt) >= 0 and (t - self._wandAt) <= 3.5)
+			or (type(swAt) == "number" and (t - swAt) >= 0 and (t - swAt) <= 2.0)
+	end
+	-- A known wand element can't produce a different school: in source
+	-- mode every MINE line reads as "ranged", so without this a shadow
+	-- dot tick during a fire-wand session always vetoed itself.
+	local ws = self._wandSchool
+	if wandLive and type(ws) == "number" and ZSBT.IsSafeNumber(school)
+		and school ~= ws then
+		wandLive = false
+	end
+	if tickLine == nil and wandLive
 		and peekRangedLine(zbt, t, 0.35, true) ~= nil then
 		return nil
 	end
@@ -4344,6 +4526,17 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 			self._lastSelfDamageName = sdCast._canon or sdCast.names[1]
 			self._lastSelfDamageAt = now()
 		end
+		-- Self-heal anchor: read before the SENT binding below consumes
+		-- the record. onSelf also tags hot seeds for incoming tick naming.
+		self._lastCastOnSelfSid = nil
+		if ZSBT.IsSafeNumber(sdSidNum) then
+			local onSelf = SelfHeal.targetIsSelf(self, sdSidNum, guid)
+			if onSelf then self._lastCastOnSelfSid = sdSidNum end
+			local hk = SelfHeal.kind(sdSidNum)
+			if hk == "caster" or (hk == "target" and onSelf) then
+				self._selfHealCast = { sid = sdSidNum, at = now() }
+			end
+		end
 		-- Excluded casts (hidden applicators, zero-damage abilities) never
 		-- name wounds, so they must not become the last-cast anchor either
 		-- — every recency/pin path reads this stamp and a ~1s applicator
@@ -4490,6 +4683,7 @@ function Collector:handleSpellcastSucceeded(unit, guid, spellId)
 					appliedAt = self._lastPlayerSpellAt,
 					interval = iv,
 					expiresAt = self._lastPlayerSpellAt + dur + 1.5,
+					onSelf = (self._lastCastOnSelfSid == spellId) or nil,
 				}
 				-- A recast realigns the tick phase: per-unit lastAt anchors
 				-- stamped on the old phase would produce a cross-reseed gap
@@ -5312,9 +5506,17 @@ local RAW_PIPE_WIPE_INTERVAL = 2.0
 local function wipeStalePipeEntries()
 	local t = GetTime()
 	if (t - Collector._rawPipeLastWipe) < RAW_PIPE_WIPE_INTERVAL then return end
+	-- NEVER wipe while the engine still holds undelivered samples: every
+	-- emitted event owns a pipe slot that the probe reads at PUMP time,
+	-- not in this event frame. Wiping now orphans a pending emit — the
+	-- probe drops it (no amount, no pipe) and its UC twin has already
+	-- been consumed by the dedup queue, so the hit vanishes entirely
+	-- (Forever: Shadow Bolt incoming lost exactly this way).
+	local pe = ZSBT.Parser and ZSBT.Parser.PulseEngine
+	if pe and (pe._qCount or 0) > 0 then return end
 	Collector._rawPipeLastWipe = t
-	-- Wipe the entire table and reset counter. Any unconsumed entries
-	-- are stale (the display layer consumes within the same frame).
+	-- Wipe the entire table and reset counter. With the queue empty every
+	-- emitted sample has already been pumped, so anything left is stale.
 	wipe(Collector._rawPipe)
 	Collector._rawPipeCount = 0
 end
@@ -5389,6 +5591,17 @@ function Collector:handleCombatTextUpdate(arg1)
 	end
 
 	if isDamage then
+		-- Forever: UNIT_COMBAT is the complete damage feed (proven: every
+		-- CT event in ucdrop logs has a UC wound twin, MBT relies on UC
+		-- exclusively) — but its twin arrives with unbounded lag (20ms to
+		-- ~1s observed), far past any dedup window. Dual-feeding produced
+		-- both duplicate displays (slow twins) and zero-display losses
+		-- (fast twins consumed against CT emits that died downstream).
+		-- UC is the single incoming feed on this client; CT damage adds
+		-- nothing (sids are nil) and outgoing is UC-driven as well.
+		if ZSBT.ClassDB and ZSBT.ClassDB.IsForever and ZSBT.ClassDB.IsForever() then
+			return
+		end
 		local isCrit = CRIT_TYPES[arg1] or false
 		local isPeriodic = PERIODIC_TYPES[arg1] or false
 		local tNow = now()
@@ -5569,7 +5782,24 @@ function Collector:handleCombatTextUpdate(arg1)
 			-- only the incoming emit: a CT line claimed as OUTGOING is a
 			-- different event (our hit on a mob, not a hit on us) and must
 			-- not eat a simultaneous real wound on the player.
-			self._lastCombatTextDamageAt = tNow
+			-- Pair-consume queue: one emitted CT hit may suppress exactly
+			-- ONE UC wound, matched on crit + school (the old bare
+			-- timestamp ate EVERY wound for 100ms — a spell's CT show
+			-- devoured the next distinct hit's only report on Forever).
+			self._ctDamageQueue = self._ctDamageQueue or {}
+			local dq = self._ctDamageQueue
+			while dq[1] and (tNow - dq[1].t) > H.DEDUP_WINDOW do table.remove(dq, 1) end
+			local cf = ctSpellId and SpellFacts(ctSpellId)
+			dq[#dq + 1] = {
+				t = tNow,
+				crit = isCrit == true,
+				school = (cf and type(cf.school) == "number") and cf.school or nil,
+				-- Renderability guard: a secret-amount emit can only display
+				-- while its rawPipe slot is alive — a UC wound must not be
+				-- consumed by a twin that can no longer render.
+				pipeId = pipeId,
+				secretAmount = (numAmount == nil and amountText == nil),
+			}
 			emit("COMBAT_TEXT_DAMAGE", {
 				timestamp = tNow,
 				rawPipeId = pipeId,
@@ -5644,7 +5874,25 @@ function Collector:handleCombatTextUpdate(arg1)
 			end
 		end
 
-		self._lastCombatTextHealAt = now()
+		-- Forever: same single-feed model as damage — UNIT_COMBAT heals
+		-- are the complete feed and CT twins arrive with unbounded lag.
+		-- The drain evidence stamp above already ran; skip the queue push
+		-- and the display emit entirely (UC heal displays instead).
+		if ZSBT.ClassDB and ZSBT.ClassDB.IsForever and ZSBT.ClassDB.IsForever() then
+			return
+		end
+		-- Pair-consume queue for UC heal events (same shape as the damage
+		-- queue — a heal CT show may suppress only its own UC twin).
+		local tH = now()
+		self._ctHealQueue = self._ctHealQueue or {}
+		local hq = self._ctHealQueue
+		while hq[1] and (tH - hq[1].t) > H.DEDUP_WINDOW do table.remove(hq, 1) end
+		local hf = ctSpellId and SpellFacts(ctSpellId)
+		hq[#hq + 1] = {
+			t = tH,
+			crit = isCrit == true,
+			school = (hf and type(hf.school) == "number") and hf.school or nil,
+		}
 
 		local pipeId = self._rawPipeCount + 1
 		self._rawPipeCount = pipeId
@@ -5665,6 +5913,13 @@ function Collector:handleCombatTextUpdate(arg1)
 					secret = true
 				end
 			end
+		end
+		-- Same renderability guard as the damage queue: a secret-amount
+		-- emit displays only while its rawPipe slot is still alive.
+		local hqTail = hq[#hq]
+		if hqTail then
+			hqTail.pipeId = pipeId
+			hqTail.secretAmount = (numAmount == nil and amountText == nil)
 		end
 
 		-- For heals: use player.s own spell (self-heals) — but only a cast that
@@ -5850,8 +6105,8 @@ end
 
 -- Deduplication: when COMBAT_TEXT_UPDATE provides clean data, suppress
 -- the parallel UNIT_COMBAT event for the same hit to avoid "Hit" spam.
-Collector._lastCombatTextDamageAt = 0
-Collector._lastCombatTextHealAt = 0
+-- Matched-pair queues: one emitted CT hit consumes at most one UC twin
+-- (_ctDamageQueue / _ctHealQueue, lazily created at emit).
 Collector._dbgLastUnitCombatPlayerAt = 0
 Collector._dbgLastCombatTextDamageAt = 0
 Collector._lastPlayerHealthDamageAt = 0
@@ -8715,15 +8970,64 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 	end
 
 	-- INCOMING: player taking damage/heals (unit == "player")
-	-- Dedup: if COMBAT_TEXT_UPDATE already provided clean data for this
-	-- hit within the last 100ms, skip to avoid duplicate text.
+	-- Pair-consume dedup: an emitted COMBAT_TEXT hit suppresses exactly
+	-- ONE matching UC twin. The old bare-timestamp gate ate EVERY wound
+	-- for 100ms after any CT show — two distinct hits landing inside a
+	-- window meant the second hit never displayed anywhere (Forever:
+	-- a spell's CT show devouring the wound of the hit that followed it).
+	-- Entries match on crit flag and on school when the CT side resolved
+	-- one (ctSpellId->SpellFacts); sid-less CT events are wildcards, and
+	-- Forever's documented 2<->32 misreport counts as equal there.
 	local t = H.now()
-	if (t - self._lastCombatTextDamageAt) < H.DEDUP_WINDOW then
-		local zI = ZSBT.ZBattleText
-		if zI and zI.FileLog and ZSBT._ucDropTrace == true then
-			zI:FileLog("INC_DROP reason=CT_DEDUP")
+	local incAction = (ZSBT.IsSafeString and ZSBT.IsSafeString(action)) and action or nil
+	local incQueue = (incAction == "WOUND") and self._ctDamageQueue
+		or (incAction == "HEAL") and self._ctHealQueue or nil
+	if incQueue then
+		while incQueue[1] and (t - incQueue[1].t) > H.DEDUP_WINDOW do
+			table.remove(incQueue, 1)
 		end
-		return
+		local consumed = false
+		for i, e in ipairs(incQueue) do
+			local schEq = e.school == nil
+				or not (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school))
+				or e.school == school
+				or (ZSBT.ClassDB and ZSBT.ClassDB.IsForever
+					and ZSBT.ClassDB.IsForever()
+					and ((e.school == 2 and school == 32)
+						or (e.school == 32 and school == 2)))
+			if e.crit == isCrit and schEq then
+				table.remove(incQueue, i)
+				-- Dead-twin guard: a secret-amount CT emit can only render
+				-- while its rawPipe slot is alive. If the slot is already
+				-- gone (pipe wipe, pump drop), spending this wound on it
+				-- leaves the hit with ZERO displays — drop the dead entry
+				-- and let the wound emit itself instead.
+				if e.secretAmount and self._rawPipe[e.pipeId] == nil then
+					local zD = ZSBT.ZBattleText
+					if zD and zD.FileLog and ZSBT._ucDropTrace == true then
+						zD:FileLog("INC_TWINDEAD school=%s crit=%s",
+							tostring(school), tostring(isCrit))
+					end
+				else
+					consumed = true
+				end
+				break
+			end
+		end
+		if consumed then
+			-- Stamp the handled markers so the alias-token twin of this
+			-- hit still collapses at ALIAS_DEDUP — its CT entry is spent,
+			-- so without the stamp it would emit and double the display.
+			self._lastIncomingWoundHandledAt = t
+			self._lastIncomingWoundSchool = school
+			self._lastIncomingWoundWasAlias = incomingAlias
+			local zI = ZSBT.ZBattleText
+			if zI and zI.FileLog and ZSBT._ucDropTrace == true then
+				zI:FileLog("INC_DROP reason=CT_DEDUP school=%s crit=%s",
+					tostring(school), tostring(isCrit))
+			end
+			return
+		end
 	end
 	if unit == "player" and action == "WOUND" then
 		if H.OutDbgLevel() >= 3 then
@@ -8733,13 +9037,6 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					:format(H.dbgSafe(action), H.dbgSafe(descriptor), H.dbgSafe(amount)))
 			end
 		end
-	end
-	if (t - self._lastCombatTextHealAt) < H.DEDUP_WINDOW then
-		local zI2 = ZSBT.ZBattleText
-		if zI2 and zI2.FileLog and ZSBT._ucDropTrace == true then
-			zI2:FileLog("INC_DROP reason=HEAL_DEDUP")
-		end
-		return
 	end
 
 	local numAmount, amountText, secret = H.launderAmount(amount)
@@ -8779,45 +9076,108 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 		return (H.now() - (self._lastPlayerHealthDamageAt or 0)) <= 1.0
 	end
 
+	-- Defer-once for ordering holes: a UC event can arrive BEFORE its
+	-- UNIT_HEALTH evidence on some clients, where an immediate evidence
+	-- check is structurally blind. Queue the emit, re-run verify ~150ms
+	-- later — the hit's own health delta lands in between and arms the
+	-- same check. Still no evidence = the misfire the gate exists for and
+	-- the hit drops. Backlog overflow fails open: never drop on pressure.
+	local function deferIncomingHit(emitFn, verifyFn, dropReason)
+		local pend = self._incPendHits
+		if not pend then pend = {}; self._incPendHits = pend end
+		if #pend >= 8 then emitFn(); return end
+		pend[#pend + 1] = { emit = emitFn, verify = verifyFn, why = dropReason }
+		if self._incPendArmed then return end
+		self._incPendArmed = true
+		C_Timer.After(0.15, function()
+			self._incPendArmed = false
+			local q = self._incPendHits
+			self._incPendHits = nil
+			if not q then return end
+			for _, p in ipairs(q) do
+				if p.verify() then
+					p.emit()
+				else
+					local zD = ZSBT.ZBattleText
+					if zD and zD.FileLog and ZSBT._ucDropTrace == true then
+						zD:FileLog("INC_DROP reason=%s", p.why)
+					end
+				end
+			end
+		end)
+	end
+
 	if actionStr == "HEAL" then
 		-- Player received healing.
 		-- WoW 12.0 quirk: UNIT_COMBAT(player) can misfire and report healing-like
 		-- events even when the player did not actually gain health. Only trust it
 		-- if we also observed a real UNIT_HEALTH(player) increase recently.
+		local tHit = H.now()
+		local function emitHealHit(nameRetried)
+			-- Leech evidence (player heals): a readable self-heal is recorded
+			-- so a wound of the SAME amount in the same moment proves a drain
+			-- tick (Siphon Life / drain channels). The health-rise check above
+			-- drops full-overheal drains, so a miss here is suppression, not
+			-- absence — the picker's penalty must only ever fire on a HIT.
+			if ZSBT.IsSafeNumber(numAmount) then
+				local ph = self._playerHeals
+				if not ph then ph = {} ; self._playerHeals = ph end
+				local tH = H.now()
+				while ph[1] and (tH - ph[1].at > 1 or #ph > 16) do table.remove(ph, 1) end
+				ph[#ph + 1] = { at = tH, amount = numAmount }
+			end
+			-- Forever/secret-value clients: UNIT_COMBAT amounts arrive as secret
+			-- values. Route the raw amount through the pipe so the display layer
+			-- can SetText() it directly (same pattern as COMBAT_TEXT_HEAL).
+			-- Name the heal from our own state. Tick matches need ownership
+			-- proof while the line filter can give it (a MINE heal line, or
+			-- the self-sourced combat-text heal stamp) — otherwise a party
+			-- heal landing on the beat would wear our icon. The line can
+			-- trail the UC report: hold once (~150ms) before giving up.
+			local tH = tHit
+			local hSid, how = SelfHeal.resolve(self, tH)
+			if how == "tick" then
+				local zbtH = ZSBT.ZBattleText
+				local proven = (type(self._drainHealAt) == "number" and math.abs(tH - self._drainHealAt) <= 0.5)
+					or (zbtH and zbtH.PeekHealLine and zbtH:PeekHealLine(tH, 0.35, nil, true) ~= nil)
+				if not proven and zbtH and zbtH.IsTrusted and zbtH:IsTrusted() then
+					if not nameRetried then
+						deferIncomingHit(function() emitHealHit(true) end, function() return true end, "HEAL_NAME")
+						return
+					end
+					hSid = nil
+				end
+			end
+			local zN = ZSBT.ZBattleText
+			if zN and zN.FileLog and ZSBT._ucDropTrace == true then
+				zN:FileLog("INC_HEAL_NAME sid=%s how=%s", tostring(hSid), tostring(how))
+			end
+			local healPipeId = self._rawPipeCount + 1
+			self._rawPipeCount = healPipeId
+			self._rawPipe[healPipeId] = amount
+			H.emit("INCOMING_HEAL_COMBAT", {
+				timestamp = H.now(),
+				rawPipeId = healPipeId,
+				amount = numAmount,
+				amountText = amountText,
+				isCrit = isCrit,
+				isSecret = secret,
+				school = ZSBT.IsSafeNumber(school) and school or nil,
+				spellId = hSid,
+				spellName = hSid and ZSBT.CleanSpellName and ZSBT.CleanSpellName(hSid) or nil,
+			})
+		end
 		local cur = UnitHealth and UnitHealth("player") or nil
 		if ZSBT.IsSafeNumber(cur) then
-			local tNow = H.now()
-			if not (self._lastPlayerHealthHealAt and (tNow - self._lastPlayerHealthHealAt) <= 0.30) then
+			local function healRiseSeen()
+				return (H.now() - (self._lastPlayerHealthHealAt or 0)) <= 0.30
+			end
+			if not healRiseSeen() then
+				deferIncomingHit(emitHealHit, healRiseSeen, "HEAL_NORISE")
 				return
 			end
 		end
-		-- Leech evidence (player heals): a readable self-heal is recorded
-		-- so a wound of the SAME amount in the same moment proves a drain
-		-- tick (Siphon Life / drain channels). The health-rise check above
-		-- drops full-overheal drains, so a miss here is suppression, not
-		-- absence — the picker's penalty must only ever fire on a HIT.
-		if ZSBT.IsSafeNumber(numAmount) then
-			local ph = self._playerHeals
-			if not ph then ph = {} ; self._playerHeals = ph end
-			local tH = H.now()
-			while ph[1] and (tH - ph[1].at > 1 or #ph > 16) do table.remove(ph, 1) end
-			ph[#ph + 1] = { at = tH, amount = numAmount }
-		end
-		-- Forever/secret-value clients: UNIT_COMBAT amounts arrive as secret
-		-- values. Route the raw amount through the pipe so the display layer
-		-- can SetText() it directly (same pattern as COMBAT_TEXT_HEAL).
-		local healPipeId = self._rawPipeCount + 1
-		self._rawPipeCount = healPipeId
-		self._rawPipe[healPipeId] = amount
-		H.emit("INCOMING_HEAL_COMBAT", {
-			timestamp = H.now(),
-			rawPipeId = healPipeId,
-			amount = numAmount,
-			amountText = amountText,
-			isCrit = isCrit,
-			isSecret = secret,
-			school = ZSBT.IsSafeNumber(school) and school or nil,
-		})
+		emitHealHit()
 	elseif actionStr == "WOUND" then
 		-- Confirmed WOUND (damage taken).
 		if isPhysical and isFalling then
@@ -8835,85 +9195,91 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				school = isPhysical and school or 1,
 			})
 		else
-			if not playerHealthDropped() then
-				local zI3 = ZSBT.ZBattleText
-				if zI3 and zI3.FileLog and ZSBT._ucDropTrace == true then
-					zI3:FileLog("INC_DROP reason=HP_NODROP action=" .. tostring(actionStr))
+			local function emitWoundHit()
+				-- Alias-twin dedup: Forever can report the same hit on an alias
+				-- token AND unit=player in the same frame — the first emit wins.
+				-- Only fires when an alias was involved, keyed on time+school
+				-- (amounts are secret, can't be compared) so back-to-back real
+				-- hits on the plain "player" token are unaffected. Reads the
+				-- handled stamp — a wound consumed by CT_DEDUP counts too, so
+				-- a deduped hit's alias twin can't sneak a second display in.
+				local lastIncAt = self._lastIncomingWoundHandledAt
+				if type(lastIncAt) == "number" and (t - lastIncAt) < H.DEDUP_WINDOW
+					and (incomingAlias or self._lastIncomingWoundWasAlias == true) then
+					local lastSch = self._lastIncomingWoundSchool
+					if (not ZSBT.IsSafeNumber(lastSch)) or (not ZSBT.IsSafeNumber(school)) or school == lastSch then
+						local zIa = ZSBT.ZBattleText
+						if zIa and zIa.FileLog and ZSBT._ucDropTrace == true then
+							zIa:FileLog("INC_DROP reason=ALIAS_DEDUP")
+						end
+						return
+					end
 				end
+				local zI4 = ZSBT.ZBattleText
+				if zI4 and zI4.FileLog and ZSBT._ucDropTrace == true then
+					zI4:FileLog("INC_EMIT WOUND")
+				end
+				self._lastUnitCombatPlayerDamageAt = H.now()
+				self._lastIncomingWoundHandledAt = H.now()
+				self._lastIncomingWoundSchool = school
+				self._lastIncomingWoundWasAlias = incomingAlias
+				local dmgPipeId = self._rawPipeCount + 1
+				self._rawPipeCount = dmgPipeId
+				self._rawPipe[dmgPipeId] = amount
+				-- Self-inflicted damage: carry the drain's identity through so
+				-- the incoming entry displays the spell's name/icon — while
+				-- the module entry stays enabled on the Class page. A rolling
+				-- live-stamp covers channeled drains (Health Funnel): each
+				-- named tick extends it past the tick gap, so late ticks keep
+				-- naming after the 1.5s cast window closes.
+				local sdSid, sdName = nil, nil
+				if type(self._selfDamageSid) == "number"
+					and type(self._selfDamageUntil) == "number"
+					and t <= self._selfDamageUntil then
+					sdSid = self._selfDamageSid
+					sdName = self._selfDamageName
+				else
+					self._selfDamageSid = nil
+				end
+				if not sdSid and type(self._lastSelfDamageSid) == "number"
+					and (t - (self._lastSelfDamageAt or 0)) <= 1.5 then
+					local e = H.selfDamageEntryForSpellId(self._lastSelfDamageSid)
+					if e and ZSBT.ClassDB.EntryEnabled(e) ~= false then
+						sdSid = self._lastSelfDamageSid
+						sdName = self._lastSelfDamageName
+					end
+				end
+				local zl5 = ZSBT.ZBattleText
+				if zl5 and zl5.FileLog and ZSBT._ucDropTrace == true then
+					zl5:FileLog("SDMG_UC wound sdSid=%s age=%.2f sid=%s name=%s",
+						tostring(self._lastSelfDamageSid), t - (self._lastSelfDamageAt or 0), tostring(sdSid), tostring(sdName))
+				end
+				if sdSid then
+					self._selfDamageSid = sdSid
+					self._selfDamageName = sdName
+					self._selfDamageUntil = t + 2.0
+				end
+				H.emit("INCOMING_DAMAGE", {
+					timestamp = H.now(),
+					unit = unit,
+					rawPipeId = dmgPipeId,
+					amount = numAmount,
+					amountText = amountText,
+					isCrit = isCrit,
+					isSecret = secret,
+					school = ZSBT.IsSafeNumber(school) and school or nil,
+					spellId = sdSid,
+					spellName = sdName,
+				})
+			end
+			if not playerHealthDropped() then
+				-- Wound-first ordering: the hit's UNIT_HEALTH can land
+				-- after its UC report — hold it once and re-check rather
+				-- than dropping a real hit on an ordering quirk.
+				deferIncomingHit(emitWoundHit, playerHealthDropped, "HP_NODROP")
 				return
 			end
-			-- Alias-twin dedup: Forever can report the same hit on an alias
-			-- token AND unit=player in the same frame — the first emit wins.
-			-- Only fires when an alias was involved, keyed on time+school
-			-- (amounts are secret, can't be compared) so back-to-back real
-			-- hits on the plain "player" token are unaffected.
-			local lastIncAt = self._lastUnitCombatPlayerDamageAt
-			if type(lastIncAt) == "number" and (t - lastIncAt) < H.DEDUP_WINDOW
-				and (incomingAlias or self._lastIncomingWoundWasAlias == true) then
-				local lastSch = self._lastIncomingWoundSchool
-				if (not ZSBT.IsSafeNumber(lastSch)) or (not ZSBT.IsSafeNumber(school)) or school == lastSch then
-					local zIa = ZSBT.ZBattleText
-					if zIa and zIa.FileLog and ZSBT._ucDropTrace == true then
-						zIa:FileLog("INC_DROP reason=ALIAS_DEDUP")
-					end
-					return
-				end
-			end
-			local zI4 = ZSBT.ZBattleText
-			if zI4 and zI4.FileLog and ZSBT._ucDropTrace == true then
-				zI4:FileLog("INC_EMIT WOUND")
-			end
-			self._lastUnitCombatPlayerDamageAt = H.now()
-			self._lastIncomingWoundSchool = school
-			self._lastIncomingWoundWasAlias = incomingAlias
-			local dmgPipeId = self._rawPipeCount + 1
-			self._rawPipeCount = dmgPipeId
-			self._rawPipe[dmgPipeId] = amount
-			-- Self-inflicted damage: carry the drain's identity through so
-			-- the incoming entry displays the spell's name/icon — while
-			-- the module entry stays enabled on the Class page. A rolling
-			-- live-stamp covers channeled drains (Health Funnel): each
-			-- named tick extends it past the tick gap, so late ticks keep
-			-- naming after the 1.5s cast window closes.
-			local sdSid, sdName = nil, nil
-			if type(self._selfDamageSid) == "number"
-				and type(self._selfDamageUntil) == "number"
-				and t <= self._selfDamageUntil then
-				sdSid = self._selfDamageSid
-				sdName = self._selfDamageName
-			else
-				self._selfDamageSid = nil
-			end
-			if not sdSid and type(self._lastSelfDamageSid) == "number"
-				and (t - (self._lastSelfDamageAt or 0)) <= 1.5 then
-				local e = H.selfDamageEntryForSpellId(self._lastSelfDamageSid)
-				if e and ZSBT.ClassDB.EntryEnabled(e) ~= false then
-					sdSid = self._lastSelfDamageSid
-					sdName = self._lastSelfDamageName
-				end
-			end
-			local zl5 = ZSBT.ZBattleText
-			if zl5 and zl5.FileLog and ZSBT._ucDropTrace == true then
-				zl5:FileLog("SDMG_UC wound sdSid=%s age=%.2f sid=%s name=%s",
-					tostring(self._lastSelfDamageSid), t - (self._lastSelfDamageAt or 0), tostring(sdSid), tostring(sdName))
-			end
-			if sdSid then
-				self._selfDamageSid = sdSid
-				self._selfDamageName = sdName
-				self._selfDamageUntil = t + 2.0
-			end
-			H.emit("INCOMING_DAMAGE", {
-				timestamp = H.now(),
-				unit = unit,
-				rawPipeId = dmgPipeId,
-				amount = numAmount,
-				amountText = amountText,
-				isCrit = isCrit,
-				isSecret = secret,
-				school = ZSBT.IsSafeNumber(school) and school or nil,
-				spellId = sdSid,
-				spellName = sdName,
-			})
+			emitWoundHit()
 		end
 	end
 	-- DODGE, PARRY, BLOCK, RESIST: amount is 0 or irrelevant, skip.

@@ -1007,8 +1007,8 @@ function Engine:flushBucket()
 					amountText = sample.amountText,
 					rawPipeId = sample.rawPipeId,
 					traceId = sample.traceId,
-					spellName = nil,
-					spellId = nil,
+					spellName = sample.spellName,
+					spellId = sample.spellId,
 					targetName = safeUnitName and safeUnitName("player") or nil,
 					isCrit = sample.isCrit or false,
 					timestamp = sample.timestamp,
@@ -1022,24 +1022,29 @@ function Engine:flushBucket()
 				local kind = "damage"
 				if not self:_shouldDedupIncoming(kind, sample.amount, sample.amountText, sample.timestamp) then
 					self:_noteIncomingDedup(kind, sample.amount, sample.amountText, sample.timestamp)
+					-- Secret amounts (Forever/12.0): the CT amount arrives as a
+					-- secret value — amountText is nil and tonumber() on it is
+					-- forbidden. Requiring a readable number here silently
+					-- dropped EVERY secret incoming hit *after* the collector
+					-- had already queued its dedup entry, so the UC wound twin
+					-- was consumed and nothing displayed at all. The rawPipe
+					-- carries the secret amount straight to SetText() — emit
+					-- with whatever amount fields exist and let the pipe render.
 					local amtText = sample.amountText
 					local amtNum = nil
 					if ZSBT and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(amtText) then
 						amtNum = amtText
-					else
+					elseif type(amtText) == "string" then
 						local n = tonumber(amtText)
 						if ZSBT and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(n) then
 							amtNum = n
 						end
 					end
-					if not amtNum then
-						return
-					end
 					self:_emitIncoming({
 						eventType = et,
 						kind = "damage",
-						amount = nil,
-						amountText = tostring(math.floor(amtNum + 0.5)),
+						amount = sample.amount,
+						amountText = amtNum and tostring(math.floor(amtNum + 0.5)) or amtText,
 						rawPipeId = sample.rawPipeId,
 						traceId = sample.traceId,
 						spellName = sample.spellName,
@@ -1049,6 +1054,7 @@ function Engine:flushBucket()
 						timestamp = sample.timestamp,
 						confidence = "HIGH",
 						isPeriodic = false,
+						isSecret = sample.isSecret,
 					})
 				end
 			elseif et == "COMBAT_TEXT_HEAL" then

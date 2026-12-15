@@ -8,7 +8,7 @@ local ADDON_NAME, ZSBT = ...
 ------------------------------------------------------------------------
 -- Version & Identity
 ------------------------------------------------------------------------
-ZSBT.VERSION = "4.2.6"
+ZSBT.VERSION = "4.2.7"
 ZSBT.ADDON_TITLE = "Zore's Scrolling Battle Text"
 ZSBT.ADDON_SHORT = "ZSBT"
 ZSBT.ADDON_AUTHOR = "Zorellion"
@@ -323,6 +323,52 @@ function ZSBT.ResolveDisplayAmount(numericAmount, amountText, kind)
     -- Everything is tainted — return nil. Caller should use raw pipe
     -- or skip the event. No "Hit"/"Heal" fallback labels.
     return nil, true
+end
+
+-- Caught-error sink. Display dispatch runs under pcall, so a throw there
+-- used to vanish without a trace (a secret spell name killed every
+-- incoming spell hit on Forever that way). Every caught error lands in
+-- a small SavedVariables ring (diagnostics.errorLog) — repeats collapse
+-- into a count — plus the ucdrop trace when it's on, and one chat notice
+-- per session. Read back with /zsbt errors.
+local ERROR_LOG_MAX = 40
+function ZSBT.ReportSilentError(where, err)
+    local msg = (type(err) == "string" and ZSBT.IsSafeString(err)) and err
+        or "<error message contained a secret value>"
+    local diag = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.diagnostics
+    if type(diag) == "table" then
+        local log = diag.errorLog
+        if type(log) ~= "table" then log = {}; diag.errorLog = log end
+        local last = log[#log]
+        if type(last) == "table" and last.where == where and last.msg == msg then
+            last.count = (last.count or 1) + 1
+            last.at = time and time() or 0
+        else
+            log[#log + 1] = { where = tostring(where), msg = msg, count = 1, at = time and time() or 0 }
+            while #log > ERROR_LOG_MAX do table.remove(log, 1) end
+        end
+    end
+    local zb = ZSBT.ZBattleText
+    if zb and zb.FileLog then
+        zb:FileLog("SILENT_ERR where=%s msg=%s", tostring(where), (msg:gsub("\n.*", "")))
+    end
+    if not ZSBT._silentErrNotified then
+        ZSBT._silentErrNotified = true
+        local Addon = ZSBT.Addon
+        if Addon and Addon.Print then
+            Addon:Print("|cFFFF6666caught an internal error|r — some combat text may not have displayed. /zsbt errors for details.")
+        end
+    end
+end
+
+-- xpcall handler: keep the message plus a short stack for the error ring.
+function ZSBT.SilentErrorHandler(e)
+    local msg = (type(e) == "string" and ZSBT.IsSafeString(e)) and e or tostring(type(e))
+    if type(debugstack) == "function" then
+        local ok, st = pcall(debugstack, 2, 6, 0)
+        if ok and type(st) == "string" then msg = msg .. "\n" .. st end
+    end
+    return msg
 end
 
 -- Round a display-bound amount without breaking secret values.

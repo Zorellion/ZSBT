@@ -800,6 +800,14 @@ function Display:Emit(areaName, text, color, meta)
 		if fd and fd > 0 then duration = fd end
 	end
 
+    if ZSBT._ucDropTrace == true then
+        local zD = ZSBT.ZBattleText
+        if zD and zD.FileLog then
+            zD:FileLog("DEMIT area=%s kind=%s school=%s txtT=%s",
+                tostring(areaName), tostring(meta and meta.kind),
+                tostring(meta and meta.school), tostring(type(text)))
+        end
+    end
     TryMerge(areaName, text, area, fontFace, fontSize, outlineFlag, fontAlpha,
         anchorH, dirMult, duration, color, meta)
 	if tok and ZSBT.Addon and ZSBT.Addon.PerfEnd then ZSBT.Addon:PerfEnd(tok) end

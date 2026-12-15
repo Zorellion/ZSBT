@@ -6332,7 +6332,7 @@ ZSBT._BUCKET_ORDER = {
 		"customHealingColor",
 	},
 	incomingMisses = {
-		"damageShowMisses", "missScrollArea", "missColor",
+		"damageShowMisses", "missScrollArea", "missColor", "missIconSide",
 		"missGroup_DODGE", "missGroup_MISS", "missGroup_PARRY", "missGroup_BLOCK",
 		"missGroup_RESIST", "missGroup_ABSORB", "missGroup_EVADE",
 		"missGroup_IMMUNE", "missGroup_REFLECT", "missGroup_DEFLECT",
@@ -6350,7 +6350,7 @@ ZSBT._BUCKET_ORDER = {
 		"healingMinThreshold", "customHealingColor",
 	},
 	outgoingMisses = {
-		"damageShowMisses", "missScrollArea", "missColor",
+		"damageShowMisses", "missScrollArea", "missColor", "missIconSide",
 		"missGroup_DODGE", "missGroup_MISS", "missGroup_PARRY", "missGroup_BLOCK",
 		"missGroup_RESIST", "missGroup_ABSORB", "missGroup_EVADE",
 		"missGroup_IMMUNE", "missGroup_REFLECT", "missGroup_DEFLECT",
@@ -6682,6 +6682,24 @@ function ZSBT._MissBucketExtras(direction)
 				local p = ZSBT.db.profile[prof]
 				p.misses = p.misses or {}
 				p.misses.color = { r = r, g = g, b = b }
+			end,
+		},
+		missIconSide = {
+			type   = "select",
+			name   = L["Icon Position"],
+			desc   = L["Show the spell icon to the left or right of the text."],
+			width  = "half",
+			order  = 6.5,
+			values = { left = L["Left"], right = L["Right"] },
+			get    = function()
+				local p = ZSBT.db.profile[prof]
+				return (p and p.misses and p.misses.iconSide)
+					or (p and p.iconSide) or "left"
+			end,
+			set    = function(_, val)
+				local p = ZSBT.db.profile[prof]
+				p.misses = p.misses or {}
+				p.misses.iconSide = val
 			end,
 		},
 	}

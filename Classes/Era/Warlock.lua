@@ -64,7 +64,8 @@ mod.channels = {
 	-- drains on the health drains only: Drain Mana's return is power,
 	-- not a heal line, so a missing heal must never count against it.
 	{ names = { "Drain Life" },   duration = 6.0,  tickMin = 0.5, school = 32, interval = 1, drains = true },
-	{ names = { "Drain Soul" },   duration = 16.0, tickMin = 0.5, school = 32, interval = 1, drains = true },
+	-- Drain Soul is damage-only (no heal) and ticks every 3s over 15s.
+	{ names = { "Drain Soul" },   duration = 15.0, tickMin = 1.5, school = 32, interval = 3 },
 	{ names = { "Drain Mana" },   duration = 6.0,  tickMin = 0.5, school = 32, interval = 1 },
 	-- Era Rain of Fire is channeled: 4 waves over ~8s. tickMin is kept
 	-- proportional so foreign fire ticks can't ride a wide window.

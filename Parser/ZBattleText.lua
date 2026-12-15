@@ -438,12 +438,14 @@ end
 -- timestamp so the caller can branch on kind and only consume on a
 -- successful claim (peek-then-take — a failed name must not burn the
 -- line for the real event still in flight).
-function ZB:PeekHealLine(tHit, window, kinds)
+-- includeConsumed: ownership checks only need "a MINE heal line exists
+-- here" — a line already paired by another path still proves it.
+function ZB:PeekHealLine(tHit, window, kinds, includeConsumed)
     if type(tHit) ~= "number" then return nil end
     local best, bestDt
     for i = 1, #ZB._healLines do
         local l = ZB._healLines[i]
-        if HEAL_LINE_KINDS[l.kind] and not l.consumed
+        if HEAL_LINE_KINDS[l.kind] and (includeConsumed or not l.consumed)
             and (kinds == nil or kinds[l.kind] == true) then
             local dt = math.abs(l.at - tHit)
             if dt <= window and (bestDt == nil or dt < bestDt) then

@@ -1434,6 +1434,21 @@ function Addon:OnInitialize()
 			LSM:Register("sound", "ZSBT: Level Up Riff 3", [[Interface\AddOns\ZSBT\Media\Sounds\LevelUp\LEVEL_UP-RIFF3.ogg]])
 			LSM:Register("sound", "ZSBT: Level Up Riff 4", [[Interface\AddOns\ZSBT\Media\Sounds\LevelUp\LEVEL_UP-RIFF4.ogg]])
 			LSM:Register("sound", "ZSBT: Level Up Riff 5", [[Interface\AddOns\ZSBT\Media\Sounds\LevelUp\LEVEL_UP-RIFF5.ogg]])
+			LSM:Register("sound", "ZSBT: Ding 1", [[Interface\AddOns\ZSBT\Media\Sounds\Ding_1.ogg]])
+			LSM:Register("sound", "ZSBT: Ding 2", [[Interface\AddOns\ZSBT\Media\Sounds\Ding_2.ogg]])
+			LSM:Register("sound", "ZSBT: Absorb 1", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Absorb_1.ogg]])
+			LSM:Register("sound", "ZSBT: Block 1", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Block_1.ogg]])
+			LSM:Register("sound", "ZSBT: Block 2", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Block_2.ogg]])
+			LSM:Register("sound", "ZSBT: Block 3", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Block_3.ogg]])
+			LSM:Register("sound", "ZSBT: Dodge 1", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Dodge_1.ogg]])
+			LSM:Register("sound", "ZSBT: Dodge 2", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Dodge_2.ogg]])
+			LSM:Register("sound", "ZSBT: Dodge 3", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Dodge_3.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 1", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_1.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 2", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_2.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 3", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_3.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 4", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_4.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 5", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_5.ogg]])
+			LSM:Register("sound", "ZSBT: Parry 6", [[Interface\AddOns\ZSBT\Media\Sounds\avoids\Parry_6.ogg]])
 		end)
 		local custom = self.db and self.db.profile and self.db.profile.media and self.db.profile.media.custom
 		local oldPrefix = "interface\\addons\\zsbt\\media\\"
@@ -2055,20 +2070,23 @@ function Addon:OnEnable()
 		end
 		-- Enable cutover: ZSBT consumes parser events via LibCombatPulse forwarder.
 		if not ZSBT._lcpForwarderHandle then
+			-- One reusable dispatch closure: the forwarder runs per combat
+			-- event, so no per-call allocation.
+			local fwdParser, fwdEv
+			local function fwdCall() return fwdParser:ProcessEvent(fwdEv) end
 			ZSBT._lcpForwarderHandle = LCP:NewConsumer("ZSBT_FORWARDER", {
 				OnEvent = function(ev)
 					if type(ev) ~= "table" then return end
 					local dir = ev.direction
-					if dir == "incoming" then
-						local parser = ZSBT.Parser and ZSBT.Parser.Incoming
-						if parser and parser.ProcessEvent then
-							parser:ProcessEvent(ev)
-						end
-					elseif dir == "outgoing" then
-						local parser = ZSBT.Parser and ZSBT.Parser.Outgoing
-						if parser and parser.ProcessEvent then
-							parser:ProcessEvent(ev)
-						end
+					local parser = (dir == "incoming" and ZSBT.Parser and ZSBT.Parser.Incoming)
+						or (dir == "outgoing" and ZSBT.Parser and ZSBT.Parser.Outgoing) or nil
+					if not (parser and parser.ProcessEvent) then return end
+					-- The library dispatches under pcall: without xpcall here a
+					-- throw anywhere in the display path vanishes silently.
+					fwdParser, fwdEv = parser, ev
+					local ok, err = xpcall(fwdCall, ZSBT.SilentErrorHandler)
+					if not ok and ZSBT.ReportSilentError then
+						ZSBT.ReportSilentError(tostring(dir) .. ":" .. tostring(ev.eventType), err)
 					end
 				end,
 			}, {
@@ -2615,6 +2633,28 @@ function Addon:HandleSlashCommand(input)
         return
     elseif cmd == "filter" then
         self:HandleFilterCommand(rest)
+        return
+    elseif cmd == "errors" then
+        local diag = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.diagnostics
+        if (rest or ""):lower() == "clear" then
+            if type(diag) == "table" then diag.errorLog = {} end
+            ZSBT._silentErrNotified = nil
+            self:Print("Error log cleared.")
+            return
+        end
+        local log = diag and diag.errorLog
+        if type(log) ~= "table" or #log == 0 then
+            self:Print("No caught errors recorded.")
+            return
+        end
+        for i, e in ipairs(log) do
+            if type(e) == "table" then
+                local ts = (date and e.at and e.at > 0) and date("%m-%d %H:%M:%S", e.at) or "?"
+                self:Print(("%d) [%s] %s x%d"):format(i, ts, tostring(e.where), e.count or 1))
+                for line in tostring(e.msg):gmatch("[^\n]+") do self:Print("    " .. line) end
+            end
+        end
+        self:Print("/zsbt errors clear — wipe the log")
         return
     elseif cmd == "ucdrop" then
         local r = rest and rest:lower() or ""

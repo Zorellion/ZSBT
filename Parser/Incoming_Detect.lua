@@ -66,6 +66,15 @@ local function PrunePendingSpells(now)
 end
 
 local function PushPendingSpell(spellID)
+    -- Hostile cast ids are secret on some clients (Forever): a secret id
+    -- yields secret name/icon, and attaching those to an incoming hit made
+    -- the probe's icon lookup throw — silently killing the whole display.
+    if not ZSBT.IsSafeNumber(spellID) then return end
+    -- Our own spells reach this listener on some clients (Judgement and
+    -- Holy Light observed attaching to incoming damage on Forever) — a
+    -- spell in the player's book is never a hostile cast.
+    local sb = ZSBT.Spellbook
+    if sb and sb.Entry and sb:Entry(spellID) then return end
     local spellInfo = C_Spell.GetSpellInfo(spellID)
     if not spellInfo then return end
 
@@ -102,10 +111,11 @@ local function AttachPendingSpell(ev, now)
     if not bestIndex then return end
 
     local match = pendingSpells[bestIndex]
-    ev.spellID = match.spellID
-    ev.spellName = match.name
-    ev.spellIcon = match.icon
     table.remove(pendingSpells, bestIndex)
+    if not ZSBT.IsSafeNumber(match.spellID) then return end
+    ev.spellID = match.spellID
+    ev.spellName = ZSBT.IsSafeString(match.name) and match.name or nil
+    ev.spellIcon = ZSBT.IsSafeNumber(match.icon) and match.icon or nil
 end
 
 -- ============================================================
@@ -259,6 +269,14 @@ function Incoming:ProcessEvent(info)
         AttachPendingSpell(ev, GetTime())
     end
 
+    if ZSBT._ucDropTrace == true then
+        local zD = ZSBT.ZBattleText
+        if zD and zD.FileLog then
+            zD:FileLog("INC_PROC kind=%s school=%s pipeId=%s sid=%s",
+                tostring(ev.kind), tostring(ev.schoolMask),
+                tostring(ev.rawPipeId), tostring(ev.spellID))
+        end
+    end
     local probe = ZSBT.Core and ZSBT.Core.IncomingProbe
     if probe and probe.OnIncomingDetected then
         probe:OnIncomingDetected(ev)

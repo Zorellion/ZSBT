@@ -1,5 +1,24 @@
 # Changelog
 
+## 4.2.7
+
+### Added
+- **Self-heal naming for incoming heals** — incoming heals you caused now carry the real spell name and icon instead of the generic heal icon: self-targeted direct heals (Holy Light, Flash of Light, Healing Touch...), item heals (Healthstones, potions), drain channels while actively channeling (Drain Life), drain DoTs landing on their tick beat (Siphon Life, Devouring Plague), caster drains (Death Coil), and your own HoT ticks. Unproven heals keep the fallback icon: an ally-targeted cast never names a heal, one cast names at most one heal, and simultaneous self-sources leave the generic name rather than guess.
+- **New sounds** — Ding 1-2 plus a per-avoid-type pack: Absorb 1, Block 1-3, Dodge 1-3, Parry 1-6. All registered under `ZSBT:` and available in every sound picker, including the per-miss-type pickers.
+- **Silent-error visibility** — errors thrown inside the display path were previously caught and discarded silently by the event dispatch. They're now recorded (location, message, stack; last 40, repeats counted) to `diagnostics.errorLog` in SavedVariables, surface once per session as a chat notice, and are listed by `/zsbt errors` (`/zsbt errors clear` resets).
+
+### Fixed
+- **Cast spell hits never displayed on Forever** — an incoming wound following a hostile cast carried that cast's secret spell id/name/icon; the probe's icon name-fallback threw on the secret string and the dispatch pcall swallowed it, so every spell hit vanished (melee hits, which have no pending cast, were unaffected). Hostile pending casts with unsafe spell ids are no longer stored, attaches only carry safe fields, and the name-fallback skips unreadable names.
+- **Learned DoT tick periods could drift enough to break naming (Forever)** — the learned-period acceptance range admitted a bad 3.54s Siphon Life period (true 3.0s), silently rejecting most SL heal names and every SL outgoing damage tick. Era DoTs don't haste-scale, so Forever now clamps learned values to ~10% of declared. Retail unchanged.
+- **Outgoing Drain Life/Siphon Life ticks went generic after any wand use (Forever)** — the wand veto's "is wanding" flag was set on the first Shoot and never cleared; combined with Forever's source-colored lines (every own line reads as ranged) it vetoed every periodic tick for the rest of the session. The veto now only arms while a wand shot is fresh (3.5s) or a ranged swing recent (2s), and can't veto a wound whose school the equipped wand can't deal (e.g. fire wand vs shadow ticks).
+- **A DoT whose early ticks went unnamed could never name again until recast** — the final cadence gate required a previously named tick or a tick within three intervals of cast, so a pre-log application stayed dead. It now accepts ticks on-phase from cast time anywhere in the DoT's duration.
+- **Trailing channel ticks showed the generic heal icon** — the client reports channel end slightly before the server's last ticks; the naming window now extends one tick interval past channel end.
+- **A channel claimed multiple heals per beat** — paired heals ~160ms apart both took the channel's name; it now claims at most one heal per tick interval so the second falls through to the correct DoT-tick check.
+- **Deferred heals judged tick timing at the wrong moment** — the ~150ms ownership-proof deferral re-checked cadence at display time instead of arrival time; arrival time is now used.
+- **Drain Soul mislabeled incoming heals (era)** — the era entry wrongly declared it a drain (it also carried a 1s-interval/16s profile; Forever Drain Soul is damage-only, 15s at 3s ticks). Corrected. Also closed the text path: "the caster gains a Soul Shard" could satisfy the caster-heal classifier — caster-gain phrasing now requires the word "health".
+- **Incoming damage could wear your own spell's name** — pending-cast attach was proximity-only, so a mob hit landing near your cast could take your spell's name/icon. Own-spellbook spells no longer attach to incoming wounds.
+- **A consumed combat-log line could no longer prove heal ownership** — already-claimed lines now still count as evidence that a heal was yours.
+
 ## 4.2.6
 
 ### Added
