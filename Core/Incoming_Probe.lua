@@ -480,6 +480,8 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
             replay = isReplay == true,
             kind = kind,
             targetName = evt.targetName,
+            unit = evt.unit,
+			anchorPlate = evt.anchorPlate,
             spellId = sid,
             traceId = evt.traceId,
         }
@@ -740,6 +742,8 @@ function Probe:ProcessIncomingEvent(evt, isReplay)
         kind = kind,
         stream = "incoming",
         spellId = sid,
+        unit = evt.unit,
+			anchorPlate = evt.anchorPlate,
         targetName = (kind == "heal" and playerName) or evt.targetName,
         isCrit = evt.isCrit == true,
         school = evt.schoolMask,

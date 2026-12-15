@@ -5330,6 +5330,33 @@ end
 
 -- Module-level state for selected scroll area
 local selectedScrollArea = nil
+
+-- True while the selected scroll area anchors to a nameplate (any mode
+-- but Screen) — drives visibility of the nameplate-attachment options
+-- and the alternate X/Y/Width descriptions.
+local function npModeActive()
+    local area = selectedScrollArea and ZSBT.db.profile.scrollAreas[selectedScrollArea]
+    return area and ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area) or false
+end
+
+-- Which setting set the Geometry / Font / Layout controls edit for a
+-- nameplate-anchored area: its screen (fallback) settings, or its
+-- independent nameplate settings (area.np).
+local npEditCtx = "nameplate"
+local function editingNp()
+    return npModeActive() and npEditCtx == "nameplate"
+end
+local function editArea()
+    local area = selectedScrollArea and ZSBT.db.profile.scrollAreas[selectedScrollArea]
+    if area and editingNp() and ZSBT.EnsureAreaNp then
+        return ZSBT.EnsureAreaNp(area)
+    end
+    return area
+end
+local function npArea()
+    local area = selectedScrollArea and ZSBT.db.profile.scrollAreas[selectedScrollArea]
+    return area and ZSBT.EnsureAreaNp and ZSBT.EnsureAreaNp(area) or nil
+end
 local renameScrollAreaBuffer = ""
 local createScrollAreaBuffer = ""
 
@@ -5712,25 +5739,118 @@ function ZSBT.BuildTab_ScrollAreas()
             },
             headerGeometry = {
                 type   = "header",
-                name   = L["Geometry"],
+                name   = function() return editingNp() and L["Nameplate Geometry"] or L["Geometry"] end,
                 order  = 10,
                 hidden = function() return not selectedScrollArea end,
+            },
+            anchorMode = {
+                type   = "select",
+                name   = L["Anchor"],
+                desc   = L["Where this scroll area sits. Screen: fixed offsets from display center. Target nameplate: every hit lands on the nameplate of the unit that took it (unresolvable hits use your target's plate), and falls back to Screen when no plate exists. Use Settings For and the Nameplate Editor to lay out the plate stream."],
+                order  = 10.5,
+                -- Target nameplate is only offered to areas that receive
+                -- outgoing events (an area already set to it keeps the
+                -- entry so it can be switched back).
+                values = function()
+                    local v = { screen = L["Screen (fixed position)"] }
+                    local area = selectedScrollArea and ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    if (ZSBT.AreaReceivesOutgoing and ZSBT.AreaReceivesOutgoing(selectedScrollArea))
+                        or (area and ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area)) then
+                        v.hits = L["Target nameplate"]
+                    end
+                    return v
+                end,
+                hidden = function() return not selectedScrollArea end,
+                get    = function()
+                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    return (area and ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area)) and "hits" or "screen"
+                end,
+                set    = function(_, val)
+                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    if area then
+                        area.anchorMode = val
+                        if ZSBT.UpdateScrollAreaFrames then
+                            ZSBT.UpdateScrollAreaFrames()
+                        end
+                    end
+                end,
+            },
+            settingsFor = {
+                type   = "select",
+                name   = L["Settings For"],
+                desc   = L["A nameplate-anchored area has two independent setting sets. Nameplate: geometry, font and animation used when text is drawn on a nameplate. Screen: the fixed screen stream used when no nameplate exists. Changing one never affects the other."],
+                order  = 10.52,
+                values = {
+                    nameplate = L["Nameplate"],
+                    screen    = L["Screen (fallback)"],
+                },
+                hidden = function() return not npModeActive() end,
+                get    = function() return npEditCtx end,
+                set    = function(_, val)
+                    npEditCtx = val
+                    LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+                end,
+            },
+            headerNameplate = {
+                type   = "header",
+                name   = L["Nameplate Attachment"],
+                order  = 10.55,
+                hidden = function() return not editingNp() end,
+            },
+            npEditorBtn = {
+                type   = "execute",
+                name   = L["Open Nameplate Editor"],
+                desc   = L["Opens a dedicated editor: a draggable mock nameplate plus every nameplate-anchored area's scroll box attached to it. Drag the plate, drag or resize boxes to set the layout visually."],
+                order  = 10.75,
+                width  = "full",
+                hidden = function() return not npModeActive() end,
+                func   = function()
+                    if ZSBT.ShowNameplateEditor then
+                        ZSBT.ShowNameplateEditor()
+                    end
+                end,
+            },
+            npMatchWidth = {
+                type   = "toggle",
+                name   = L["Match Nameplate Width"],
+                desc   = L["Box width tracks the nameplate's width so text stacks in a tight column over the unit. Uncheck to set a fixed width with the Width slider."],
+                order  = 10.7,
+                hidden = function() return not editingNp() end,
+                get    = function()
+                    local area = npArea()
+                    return not area or area.npMatchWidth ~= false
+                end,
+                set    = function(_, val)
+                    local area = npArea()
+                    if area then
+                        area.npMatchWidth = val and true or false
+                        if ZSBT.UpdateScrollAreaFrames then
+                            ZSBT.UpdateScrollAreaFrames()
+                        end
+                    end
+                end,
             },
             xOffset = {
                 type   = "range",
                 name   = L["X Offset"],
-                desc   = L["Horizontal position relative to screen center."],
+                desc   = function()
+                    if editingNp() then
+                        return L["Horizontal shift from the attach point (px)."]
+                    end
+                    return L["Horizontal position relative to screen center."]
+                end,
                 order  = 11,
                 min    = ZSBT.SCROLL_OFFSET_MIN,
                 max    = ZSBT.SCROLL_OFFSET_MAX,
-                step   = 5,
+                step   = 1,
+                bigStep = 5,
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.xOffset or 0
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then
                         area.xOffset = val
                         -- Update visualization frame in real-time
@@ -5743,18 +5863,24 @@ function ZSBT.BuildTab_ScrollAreas()
             yOffset = {
                 type   = "range",
                 name   = L["Y Offset"],
-                desc   = L["Vertical position relative to screen center."],
+                desc   = function()
+                    if editingNp() then
+                        return L["Gap from the attach edge (px) — positive pushes the box away from the plate."]
+                    end
+                    return L["Vertical position relative to screen center."]
+                end,
                 order  = 12,
                 min    = ZSBT.SCROLL_OFFSET_MIN,
                 max    = ZSBT.SCROLL_OFFSET_MAX,
-                step   = 5,
+                step   = 1,
+                bigStep = 5,
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.yOffset or 0
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then
                         area.yOffset = val
                         -- Update visualization frame in real-time
@@ -5767,18 +5893,23 @@ function ZSBT.BuildTab_ScrollAreas()
             areaWidth = {
                 type   = "range",
                 name   = L["Width"],
-                desc   = L["Width of the scroll area in pixels."],
+                desc   = function()
+                    if editingNp() then
+                        return L["Width of the scroll area in pixels. Only applies when Match Nameplate Width is off."]
+                    end
+                    return L["Width of the scroll area in pixels."]
+                end,
                 order  = 13,
                 min    = ZSBT.SCROLL_WIDTH_MIN,
                 max    = ZSBT.SCROLL_WIDTH_MAX,
                 step   = 10,
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.width or 200
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then
                         area.width = val
                         -- Update visualization frame in real-time
@@ -5793,16 +5924,16 @@ function ZSBT.BuildTab_ScrollAreas()
                 name   = L["Height"],
                 desc   = L["Height of the scroll area in pixels."],
                 order  = 14,
-                min    = ZSBT.SCROLL_HEIGHT_MIN,
+                min    = 30,
                 max    = ZSBT.SCROLL_HEIGHT_MAX,
                 step   = 10,
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.height or 300
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then
                         area.height = val
                         -- Update visualization frame in real-time
@@ -5818,7 +5949,7 @@ function ZSBT.BuildTab_ScrollAreas()
             ----------------------------------------------------------------
             headerAreaFont = {
                 type   = "header",
-                name   = L["Font Override"],
+                name   = function() return editingNp() and L["Nameplate Font Override"] or L["Font Override"] end,
                 order  = 15,
                 hidden = function() return not selectedScrollArea end,
             },
@@ -5830,13 +5961,13 @@ function ZSBT.BuildTab_ScrollAreas()
                 width  = "full",
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     local f = area and area.font
                     if not f then return true end
                     return f.useGlobal ~= false
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.font = area.font or {
                         useGlobal = true,
@@ -5857,15 +5988,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = function() return ZSBT.BuildFontDropdown() end,
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or not area.font or area.font.useGlobal ~= false
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.font and area.font.face or ZSBT.db.profile.general.font.face
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.font = area.font or { useGlobal = false }
                     area.font.face = val
@@ -5881,15 +6012,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 step   = 1,
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or not area.font or area.font.useGlobal ~= false
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.font and area.font.size or ZSBT.db.profile.general.font.size
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.font = area.font or { useGlobal = false }
                     area.font.size = val
@@ -5903,15 +6034,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = ZSBT.ValuesFromKeys(ZSBT.OUTLINE_STYLES),
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or not area.font or area.font.useGlobal ~= false
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.font and area.font.outline or ZSBT.db.profile.general.font.outline
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.font = area.font or { useGlobal = false }
                     area.font.outline = val
@@ -5928,15 +6059,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 isPercent = true,
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or not area.font or area.font.useGlobal ~= false
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.font and area.font.alpha or ZSBT.db.profile.general.font.alpha
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.font = area.font or { useGlobal = false }
                     area.font.alpha = val
@@ -5955,7 +6086,7 @@ function ZSBT.BuildTab_ScrollAreas()
             },
             headerLayout = {
                 type   = "header",
-                name   = L["Layout & Animation"],
+                name   = function() return editingNp() and L["Nameplate Layout & Animation"] or L["Layout & Animation"] end,
                 order  = 21,
                 hidden = function() return not selectedScrollArea end,
             },
@@ -5967,11 +6098,11 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = ZSBT.ValuesFromKeys(ZSBT.TEXT_ALIGNMENTS),
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.alignment or "Center"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then area.alignment = val end
                 end,
             },
@@ -5983,11 +6114,11 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = ZSBT.ValuesFromKeys(ZSBT.SCROLL_DIRECTIONS),
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.direction or "Up"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then area.direction = val end
                 end,
             },
@@ -5999,7 +6130,7 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = ZSBT.ValuesFromKeys(ZSBT.ANIMATION_STYLES),
                 hidden = function() return not selectedScrollArea end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return "Straight" end
                     -- Backward-compat migration: fold Parabola Left/Right into Parabola + side
                     if area.animation == "Parabola Left" or area.animation == "parabola_left" then
@@ -6032,7 +6163,7 @@ function ZSBT.BuildTab_ScrollAreas()
                     return area.animation or "Straight"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then area.animation = val end
                     -- Force AceConfig to re-evaluate hidden states (animSpeed depends on this)
                     LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
@@ -6051,15 +6182,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 },
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or area.animation ~= "Waterfall"
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return (area and area.waterfallStyle) or "Smooth"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.waterfallStyle = val
                 end,
@@ -6072,15 +6203,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = { Bottom = "Bottom", Top = "Top", Left = "Left", Right = "Right" },
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or area.animation ~= "Fireworks"
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return (area and area.fireworksOrigin) or "Bottom"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.fireworksOrigin = val
                 end,
@@ -6093,15 +6224,15 @@ function ZSBT.BuildTab_ScrollAreas()
                 values = { Left = "Left", Right = "Right" },
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or area.animation ~= "Parabola"
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return (area and area.parabolaSide) or "Left"
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.parabolaSide = val
                 end,
@@ -6117,17 +6248,17 @@ function ZSBT.BuildTab_ScrollAreas()
                 step   = 0.05,
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return not area or area.animation ~= "Parabola"
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     local v = area and area.parabolaIntensity
                     if type(v) ~= "number" or v <= 0 then return 1.0 end
                     return v
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if not area then return end
                     area.parabolaIntensity = val
                 end,
@@ -6144,16 +6275,16 @@ function ZSBT.BuildTab_ScrollAreas()
                 -- Hidden when no area selected, or when animation style is Static
                 hidden = function()
                     if not selectedScrollArea then return true end
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area and area.animation == "Static" then return true end
                     return false
                 end,
                 get    = function()
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     return area and area.animSpeed or 1.0
                 end,
                 set    = function(_, val)
-                    local area = ZSBT.db.profile.scrollAreas[selectedScrollArea]
+                    local area = editArea()
                     if area then area.animSpeed = val end
                 end,
             },

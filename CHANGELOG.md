@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.2.8
+
+### Added
+- **Nameplate scroll areas** — a scroll area's **Anchor** can now be **Target nameplate**: each outgoing hit, heal or miss is drawn on the nameplate of the unit it actually landed on, so damage on three mobs streams off three heads. Hits that can't be tied to a plate use your target's plate, and with no plate at all the area falls back to its normal screen position. Only outgoing events (yours and your pet's) ever go onto plates; incoming damage, pet-incoming and notifications always stay on screen, and the option is only offered on areas that outgoing events are routed to. Works anywhere enemy nameplates exist (Retail and Forever).
+- **Independent nameplate settings** — a nameplate-anchored area keeps two separate setting sets, switched with **Settings For: Nameplate / Screen (fallback)**: the Geometry, Font Override and Layout & Animation controls edit whichever set is selected, and changing one never affects the other. Nameplate defaults: a 140×160 box just above the plate, Straight / Up, matching the plate's width.
+- **Nameplate Layout Editor** — **Open Nameplate Editor** (Scroll Areas page) steps the config window aside and shows a draggable mock nameplate (sized from a live plate when one is on screen) with every nameplate-anchored area attached to it as an outlined box. Drag a box anywhere around the plate — the edge it attaches to (above, below, left, right or overlapping) is picked from where you drop it — and drag its corner grip to resize. **Done** closes the editor and brings the config back.
+
+### Changed
+- **Unlock Scroll Areas is screen-only** — it always edits each area's screen position; nameplate-anchored areas are labelled "(screen fallback)" there and drag/resize normally.
+- **Scroll area Height** can now go down to 30 px (was 100) so small nameplate boxes are possible; offset sliders move in 1 px steps.
+
+### Fixed
+- **Same-school wand shots stole DoT ticks (Forever)** — with a wand of the same element as a DoT (fire wand + Immolate), any tick landing while a shot was in flight was vetoed from the DoT and credited to Shoot, so one shot showed twice and the tick vanished. Era ticks land on a fixed schedule from application, so a wound exactly on a live same-school DoT's tick beat now names the DoT; each beat is owned by its first wound (a wand hit landing just after the tick isn't a second tick), and each wand shot can be credited with only one hit.
+- **Hits from one cast on different mobs could merge into one number** — the outgoing per-cast merge bucket keyed only on the cast, so wounds on two different victims inside the same short window collapsed into a single (largest) number. Buckets are now per victim; alias reports of the same wound still merge.
+
 ## 4.2.7
 
 ### Added

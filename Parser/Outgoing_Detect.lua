@@ -64,6 +64,8 @@ function Outgoing:ProcessEvent(info)
 		confidence = info.confidence or "UNKNOWN",
 		isPeriodic = info.isPeriodic == true,
 		schoolMask = info.schoolMask,
+		unit = info.unit,
+		anchorPlate = info.anchorPlate,
 	}
 
 	local probe = ZSBT.Core and ZSBT.Core.OutgoingProbe

@@ -16,14 +16,15 @@ ZSBT.Core.Display = ZSBT.Core.Display or {}
 local Display = ZSBT.Core.Display
 local Addon   = ZSBT.Addon
 
-local function ResolveFontForArea(areaName)
+local function ResolveFontForArea(areaName, areaTbl)
     local profile = ZSBT.db and ZSBT.db.profile
     if not profile then
         return "Fonts\\FRIZQT__.TTF", 18, "OUTLINE", 1.0
     end
 
     local general = (profile.general and profile.general.font) or {}
-    local area = (profile.scrollAreas and profile.scrollAreas[areaName]) or nil
+    -- areaTbl: a nameplate view carries its own (independent) font.
+    local area = areaTbl or (profile.scrollAreas and profile.scrollAreas[areaName]) or nil
     local areaFont = area and area.font or nil
 
     local useGlobal = true
@@ -410,6 +411,8 @@ local function TryMerge(areaName, text, area, fontFace, fontSize, outlineFlag,
 	-- normal area, and a crit rollup must never absorb non-crit hits.
 	local key = tostring(areaName) .. ":" .. tostring(spellId)
 		.. (isCrit and ":crit" or "")
+	-- Plate streams merge per plate — hits on two mobs never collapse.
+	if meta and meta.anchorPlate then key = key .. ":" .. tostring(meta.anchorPlate) end
 	local existing = mergeBuffer[key]
 	if existing then
 		local elapsed = GetTime() - existing.lastUpdate
@@ -655,7 +658,22 @@ function Display:Emit(areaName, text, color, meta)
         return
     end
 
-    local fontFace, fontSize, outlineFlag, fontAlpha = ResolveFontForArea(areaName)
+    -- Nameplate-anchored area: when this hit has a plate to land on,
+    -- render with the area's NAMEPLATE settings (font, layout, animation)
+    -- — independent from its screen settings. No plate = screen stream.
+    if not (meta and meta.areaConfig) and ZSBT.IsNpAnchored
+        and ZSBT.IsNpAnchored(area) and ZSBT.IsOutgoingMeta
+        and ZSBT.IsOutgoingMeta(meta) and ZSBT.ResolveAreaPlate then
+        local plate = ZSBT.ResolveAreaPlate(area, meta)
+        if plate then
+            meta = meta or {}
+            meta.anchorPlate = plate
+            area = ZSBT.NpAreaView(area)
+        end
+    end
+
+    local fontFace, fontSize, outlineFlag, fontAlpha = ResolveFontForArea(areaName,
+        (type(area) == "table" and area._npView) and area or nil)
     -- Per-trigger font overrides (Triggers.lua passes these via meta)
     if meta and meta.kind == "notification" and meta.trigger == true and meta.triggerFontOverride == true then
         local LSM = LibStub("LibSharedMedia-3.0", true)

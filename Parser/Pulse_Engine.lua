@@ -547,6 +547,8 @@ function Engine:_flushPetMerge(t)
 		isCrit = pm.isCrit == true,
 		school = pm.school,
 		traceId = pm.traceIds and pm.traceIds[1],
+		unit = pm.unit,
+		anchorPlate = pm.anchorPlate,
 	}
 	-- All-same-sid merges keep the sid (verifiable identity); opt-in icon
 	-- shows the shared pet spell's texture.
@@ -978,6 +980,8 @@ function Engine:flushBucket()
 					if not self:_shouldDedupIncoming(kind, sample.amount, sample.amountText, sample.timestamp) then
 						self:_noteIncomingDedup(kind, sample.amount, sample.amountText, sample.timestamp)
 						self:_emitIncoming({
+							unit = sample.unit,
+							anchorPlate = sample.anchorPlate,
 						eventType = et,
 						kind = "damage",
 						amount = sample.amount,
@@ -1001,6 +1005,8 @@ function Engine:flushBucket()
 				if not self:_shouldDedupIncoming(kind, sample.amount, sample.amountText, sample.timestamp) then
 					self:_noteIncomingDedup(kind, sample.amount, sample.amountText, sample.timestamp)
 					self:_emitIncoming({
+						unit = sample.unit,
+						anchorPlate = sample.anchorPlate,
 					eventType = et,
 					kind = "heal",
 					amount = sample.amount,
@@ -1041,6 +1047,8 @@ function Engine:flushBucket()
 						end
 					end
 					self:_emitIncoming({
+						unit = sample.unit,
+						anchorPlate = sample.anchorPlate,
 						eventType = et,
 						kind = "damage",
 						amount = sample.amount,
@@ -1062,6 +1070,8 @@ function Engine:flushBucket()
 				if not self:_shouldDedupIncoming(kind, sample.amount, sample.amountText, sample.timestamp) then
 					self:_noteIncomingDedup(kind, sample.amount, sample.amountText, sample.timestamp)
 					self:_emitIncoming({
+						unit = sample.unit,
+						anchorPlate = sample.anchorPlate,
 						eventType = et,
 						kind = "heal",
 						amount = nil,
@@ -1081,6 +1091,8 @@ function Engine:flushBucket()
 			elseif et == "COMBAT_TEXT_MISS" then
 				-- Dodge/Parry/Miss/Block etc.
 				self:_emitIncoming({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					eventType = et,
 					kind = "miss",
 					amount = nil,
@@ -1097,6 +1109,8 @@ function Engine:flushBucket()
 			elseif et == "COMBAT_TEXT_ENVIRONMENTAL" then
 				-- Environmental damage: drowning, lava, fatigue, etc.
 				self:_emitIncoming({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					kind = "damage",
 					amount = nil,
 					amountText = nil,
@@ -1183,6 +1197,8 @@ function Engine:flushBucket()
 			elseif et == "SELF_HEAL_TEXT" then
 				-- Legacy path kept for compatibility
 				self:_emitIncoming({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					kind = "heal",
 					amount = nil,
 					amountText = sample.amountText,
@@ -1196,6 +1212,8 @@ function Engine:flushBucket()
 				})
 			elseif et == "INCOMING_HEAL_TEXT" then
 				self:_emitIncoming({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					kind = "heal",
 					amount = nil,
 					amountText = sample.amountText,
@@ -1244,6 +1262,8 @@ function Engine:flushBucket()
 					return
 				end
 				self:_emitOutgoing({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					eventType = et,
 					kind = "damage",
 					amount = sample.amount,
@@ -1269,6 +1289,8 @@ function Engine:flushBucket()
 				})
 			elseif et == "OUTGOING_HEAL_COMBAT" then
 				self:_emitOutgoing({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					eventType = et,
 					kind = "heal",
 					amount = nil,
@@ -1287,6 +1309,8 @@ function Engine:flushBucket()
 				})
 			elseif et == "OUTGOING_MISS_COMBAT" then
 				self:_emitOutgoing({
+					unit = sample.unit,
+					anchorPlate = sample.anchorPlate,
 					eventType = et,
 					kind = "miss",
 					amount = nil,
@@ -1363,7 +1387,7 @@ function Engine:flushBucket()
 						else
 							color = _PET_HEAL_COLOR_BASE
 						end
-						local meta = { kind = "pet_heal", isCrit = sample.isCrit == true, traceId = sample.traceId }
+						local meta = { kind = "pet_heal", isCrit = sample.isCrit == true, traceId = sample.traceId, unit = sample.unit, anchorPlate = sample.anchorPlate }
 						if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
 							ZSBT.Core.Display:Emit(area, text, color, meta)
 						elseif ZSBT.DisplayText then
@@ -1379,6 +1403,8 @@ function Engine:flushBucket()
 						end
 					end
 					self:_emitOutgoing({
+						unit = sample.unit,
+						anchorPlate = sample.anchorPlate,
 						kind = "heal",
 						amount = sample.amount,
 						amountText = sample.amountText,
@@ -1482,6 +1508,16 @@ function Engine:flushBucket()
 										pm.active = true
 										pm.sum = (pm.sum or 0) + val
 										pm.count = (pm.count or 0) + 1
+										-- Merge victims: keep the unit only while
+										-- every contributor agrees — mixed-victim
+										-- merges anchor to the fallback instead.
+										if pm.count == 1 then
+											pm.unit = sample.unit
+											pm.anchorPlate = sample.anchorPlate
+										elseif pm.unit ~= sample.unit then
+											pm.unit = nil
+											pm.anchorPlate = nil
+										end
 										if sample.traceId ~= nil then
 											pm.traceIds = pm.traceIds or {}
 											if #pm.traceIds < 32 then pm.traceIds[#pm.traceIds + 1] = sample.traceId end
@@ -1583,7 +1619,7 @@ function Engine:flushBucket()
 								color = _PET_DMG2_COLOR_BASE
 							end
 						end
-						local meta = { kind = "pet", isCrit = sample.isCrit == true, school = sample.schoolMask, traceId = sample.traceId }
+						local meta = { kind = "pet", isCrit = sample.isCrit == true, school = sample.schoolMask, traceId = sample.traceId, unit = sample.unit, anchorPlate = sample.anchorPlate }
 						-- petSpellId is our own attribution — carrying it lets
 						-- AUDRNDR verify the render instead of counting the
 						-- line unverifiable, and (opt-in) shows the pet's
@@ -1673,7 +1709,7 @@ function Engine:flushBucket()
 							else
 								color = _PET_IN_DMG_COLOR_BASE
 							end
-							local meta = { kind = "pet_in_damage", isCrit = sample.isCrit == true, school = sample.schoolMask, traceId = sample.traceId }
+							local meta = { kind = "pet_in_damage", isCrit = sample.isCrit == true, school = sample.schoolMask, traceId = sample.traceId, unit = sample.unit, anchorPlate = sample.anchorPlate }
 							if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
 								ZSBT.Core.Display:Emit(area, text, color, meta)
 							elseif ZSBT.DisplayText then

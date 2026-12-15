@@ -469,6 +469,13 @@ end
 
 
 local function emit(eventType, payload)
+	-- Capture the victim's nameplate while the unit token is fresh — the
+	-- render pass resolves 0.2s+ later, when nameplateN may have recycled
+	-- or the alias race resolved differently. The frame itself is stable.
+	if payload and payload.anchorPlate == nil and type(payload.unit) == "string"
+		and ZSBT.ResolveUnitNamePlate then
+		payload.anchorPlate = ZSBT.ResolveUnitNamePlate(payload.unit)
+	end
 	-- ZBattleText ownership veto: when the combat-log filter is trusted,
 	-- ambiguous outgoing damage must be corroborated by a palette line.
 	-- Untrusted => OfferOutgoing returns true and nothing changes.
@@ -993,6 +1000,7 @@ local function flushBestOutgoing(self, token)
 	auditNote("AUDFLUSH sid=%s school=%s cnt=%s crit=%s", 
 		tostring(bucket.spellId), tostring(bucket.schoolMask), tostring(bucket._seenCount), tostring(bucket.isCrit == true))
 	emit("OUTGOING_DAMAGE_COMBAT", {
+		unit = bucket.unit,
 		timestamp = bucket.timestamp,
 		rawPipeId = pipeId,
 		spellId = bucket.spellId,
@@ -2703,6 +2711,81 @@ local function peekRangedLine(zbt, t, window, includeConsumed)
 	return zbt:PeekDamageLine(t, window, kinds, includeConsumed)
 end
 
+-- Tight-beat test for an own DoT. Era ticks are phase-locked to the
+-- application (no haste) and land within latency jitter (~0.1s) of
+-- appliedAt + N*interval -- observed Immolate ticks at +3.008/+8.996.
+-- Deliberately much tighter than the picker's 0.45s cadence window:
+-- this is the evidence that protects a real tick from a same-school
+-- wand shot, whose hit lands anywhere in a 0.05-1.2s flight window.
+Collector.WAND_DOT_BEAT_TOL = 0.12
+function Collector._dotOnTightBeat(self, t, sid, tol)
+	local entry = dotEntryForSpellId(sid)
+	if not entry then return false end
+	local iv = boundedDotPeriod(self, sid, entry)
+	if type(iv) ~= "number" or iv <= 0 then return false end
+	tol = tol or Collector.WAND_DOT_BEAT_TOL
+	local CDB = ZSBT.ClassDB
+	local fd = (CDB and CDB.EntryField and CDB.EntryField(entry, "firstTickDelay", 0)) or 0
+	local dur = CDB and CDB.EntryField and CDB.EntryField(entry, "duration", nil) or nil
+	local at = nil
+	local tn = safeUnitName("target")
+	local map = self._dotAppliedTarget
+	if ZSBT.IsSafeString and ZSBT.IsSafeString(tn) and type(map) == "table"
+		and type(map[sid]) == "table" then
+		at = map[sid][tn]
+	end
+	at = at or (self._dotAppliedAt and self._dotAppliedAt[sid])
+	-- One tick per beat: the first wound on a beat owns it, so a second
+	-- same-school wound on that beat (a wand hit landing +0.1s after the
+	-- real tick) is not a tick. Jitter alone can't split them -- observed
+	-- tick jitter reached +0.086s, a wand hit sat at +0.099s. Re-queries
+	-- for the same wound (same t) keep their answer.
+	local function own(beatKey)
+		local bo = self._dotBeatOwner
+		if not bo then bo = {} ; self._dotBeatOwner = bo end
+		local o = bo[sid]
+		if o and o.key == beatKey then
+			return math.abs(o.t - t) <= 0.001
+		end
+		if not o then o = {} ; bo[sid] = o end
+		o.key, o.t = beatKey, t
+		return true
+	end
+	if type(at) == "number" then
+		local dt = t - (at + fd)
+		-- dt > iv/2: the application's own direct hit is not a tick.
+		if dt > iv * 0.5 and (type(dur) ~= "number" or dt <= dur + tol) then
+			local ph = dt % iv
+			if ph <= tol or ph >= iv - tol then
+				return own(at .. ":" .. math.floor((dt + tol) / iv))
+			end
+		end
+	end
+	local rec = type(self._dotTickState) == "table" and self._dotTickState[sid] or nil
+	local last = type(rec) == "table" and rec.lastAt or nil
+	if type(last) == "number" and math.abs((t - last) - iv) <= tol then
+		return own("L" .. last)
+	end
+	return false
+end
+
+-- Own DoT of the wound's school sitting exactly on its tick beat, or nil.
+function Collector._liveDotOnBeat(self, t, school)
+	if not (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)) then return nil end
+	local m = self._recentPeriodicSpellAt
+	if type(m) ~= "table" then return nil end
+	for sid in pairs(m) do
+		local entry = dotEntryForSpellId(sid)
+		if entry and dotEntrySchoolEq(dotEntrySchool(entry), school) == true
+			and Collector._dotOnTightBeat(self, t, sid) then
+			return sid
+		end
+	end
+	return nil
+end
+-- (Collector fields, not locals: the file is at the 200-local ceiling
+-- and handleUnitCombat at the upvalue ceiling -- reach these via self.)
+
 -- Era multi-dot picker (mod.dotCadenceDisambig): instead of naming the
 -- most recent dot, evaluate every periodic sid in the window against the
 -- wound's school, target-debuff presence, and per-dot cadence. Exactly
@@ -2757,8 +2840,12 @@ local function pickDotByCadenceDisambig(self, t, school, amount, isCrit)
 		and school ~= ws then
 		wandLive = false
 	end
+	-- Same-school exception (fire wand + Immolate): a wound sitting
+	-- exactly on a live same-school dot's tick beat is that tick -- the
+	-- shot's own hit lands at flight time, not on the dot's schedule.
 	if tickLine == nil and wandLive
-		and peekRangedLine(zbt, t, 0.35, true) ~= nil then
+		and peekRangedLine(zbt, t, 0.35, true) ~= nil
+		and not Collector._liveDotOnBeat(self, t, school) then
 		return nil
 	end
 	-- Drain co-heal evidence: entries flagging drains damage AND heal
@@ -3409,12 +3496,19 @@ local function pickWandShot(self, t, school)
 	-- A real ranged swing is the tighter anchor (shot→hit flight is
 	-- 0.05-2.0s); fall back to the last claimed shot's family
 	-- window when no swing reported this shot.
+	-- A wound on a live same-school dot's exact tick beat is the tick,
+	-- never the shot (fire wand + Immolate shared every beat).
+	if Collector._liveDotOnBeat(self, t, school) then return nil end
 	local dt
 	local swAt = self._swingAt and self._swingAt.ranged
+	local swingKey = nil
 	if type(swAt) == "number" then
 		local dsw = t - swAt
-		if dsw >= 0.05 and dsw <= 2.00 then dt = dsw end
+		if dsw >= 0.05 and dsw <= 2.00 then dt = dsw; swingKey = swAt end
 	end
+	-- One shot, one hit: a ranged swing already credited with a wound
+	-- can't own a second one (the extra wound was a same-school tick).
+	if swingKey ~= nil and self._wandClaimedSwing == swingKey then return nil end
 	if dt == nil then
 		if type(lastAt) ~= "number" then return nil end
 		dt = t - lastAt
@@ -3425,6 +3519,7 @@ local function pickWandShot(self, t, school)
 	local zbt = ZSBT.ZBattleText
 	if not (zbt and zbt.PeekDamageLine) then return nil end
 	if peekRangedLine(zbt, t, 0.35, true) == nil then return nil end
+	if swingKey ~= nil then self._wandClaimedSwing = swingKey end
 	return sid
 end
 -- handleUnitCombat is at the 60-upvalue ceiling — reach it through
@@ -5085,6 +5180,7 @@ function Collector:handleChatSelfDamage(event, msg)
 				:format(dbgSafe(dbgId), dbgSafe(token), dbgSafe(self._lastPlayerSpellId), dbgSafe(amount)))
 		end
 		emit("OUTGOING_DAMAGE_COMBAT", {
+			unit = "player",
 			timestamp = tNow,
 			amount = amount,
 			amountText = tostring(amount),
@@ -5153,6 +5249,7 @@ function Collector:handleChatSelfDamage(event, msg)
 				end
 				local spellId = resolveRecentSpellIdByName(self, spellName, tNow)
 				emit("OUTGOING_DAMAGE_COMBAT", {
+					unit = "player",
 					timestamp = tNow,
 					amount = amount,
 					amountText = tostring(amount),
@@ -5399,6 +5496,7 @@ function Collector:handleChatSelfDamage(event, msg)
 	end
 
 	emit("OUTGOING_DAMAGE_COMBAT", {
+		unit = "player",
 		timestamp = tNow,
 		amount = amount,
 		amountText = tostring(amount),
@@ -5727,6 +5825,7 @@ function Collector:handleCombatTextUpdate(arg1)
 			end
 
 			emit("OUTGOING_DAMAGE_COMBAT", {
+				unit = "target",
 				timestamp = tNow,
 				rawPipeId = pipeId,
 				isCrit = isCrit,
@@ -6372,6 +6471,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					self._rawPipe[pipeId] = amount
 					H.auditNote("AUDH unit=%s sid=%s", H.dbgSafe(unit), tostring(hsid))
 					H.emit("OUTGOING_HEAL_COMBAT", {
+						unit = unit,
 						timestamp = tH,
 						rawPipeId = pipeId,
 						amountText = (ZSBT.IsSafeNumber(amount) and tostring(amount)) or nil,
@@ -6644,6 +6744,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 										tostring(unit), tostring(offSid), tostring(school))
 								end
 								H.emit("OUTGOING_DAMAGE_COMBAT", {
+									unit = unit,
 									timestamp = H.now(),
 									rawPipeId = pipeId,
 									spellId = offSid,
@@ -7098,6 +7199,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						self._rawPipeCount = pipeId
 						self._rawPipe[pipeId] = amount
 						H.emit("OUTGOING_DAMAGE_COMBAT", {
+							unit = unit,
 							timestamp = t,
 							rawPipeId = pipeId,
 							amount = amount,
@@ -7240,6 +7342,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							-- PET_DAMAGE_COMBAT after pairing). Foreign damage
 							-- produces no such line and FLIN vetoes it.
 							H.emit("OUTGOING_DAMAGE_COMBAT", {
+								unit = unit,
 								timestamp = t,
 								rawPipeId = pipeId,
 								spellId = nil,
@@ -7405,6 +7508,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				zH:FileLog("HEAL_TGT sid=%s restrict=%s", tostring(spellId), tostring(restrict == true))
 			end
 			H.emit("OUTGOING_HEAL_COMBAT", {
+				unit = unit,
 				timestamp = t,
 				rawPipeId = pipeId,
 				amountText = (ZSBT.IsSafeNumber(amount) and tostring(amount)) or nil,
@@ -7469,6 +7573,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					if playerOOC and petNoMiss then return end
 				end
 				H.emit("OUTGOING_MISS_COMBAT", {
+					unit = unit,
 					timestamp = t,
 					amountText = actionStr,
 					spellId = spellId,
@@ -7684,6 +7789,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						self._rawPipeCount = pipeId
 						self._rawPipe[pipeId] = amount
 						H.emit("OUTGOING_DAMAGE_COMBAT", {
+							unit = unit,
 							timestamp = t,
 							rawPipeId = pipeId,
 							amount = amount,
@@ -7935,6 +8041,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 						end
 					end
 					H.emit("OUTGOING_DAMAGE_COMBAT", {
+						unit = unit,
 						timestamp = t,
 						rawPipeId = pipeId,
 						spellId = nil,
@@ -8121,6 +8228,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				end
 			end
 			H.emit("OUTGOING_DAMAGE_COMBAT", {
+				unit = unit,
 				timestamp = t,
 				rawPipeId = pipeId,
 				spellId = spellId,
@@ -8191,6 +8299,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							end
 						end
 						H.emit("OUTGOING_DAMAGE_COMBAT", {
+							unit = unit,
 							timestamp = t,
 							rawPipeId = pipeId,
 							spellId = ch.spellId,
@@ -8211,17 +8320,22 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			-- If we somehow have no cast token, fall back to a time bucket.
 			tokenKey = tostring(math.floor(t * 10))
 		end
+		-- Keyed per VICTIM (GUID): the same wound's alias reports share a
+		-- GUID and merge; wounds on different mobs from one cast get their
+		-- own bucket — a cross-mob merge would emit one number on one
+		-- nameplate.
+		local token = tostring(tokenKey) .. "|" .. tostring(safeTargetGUID(unit) or unit or "?")
 		if not self._bestOutgoingByToken then
 			self._bestOutgoingByToken = {}
 		end
-		local existing = self._bestOutgoingByToken[tokenKey]
+		local existing = self._bestOutgoingByToken[token]
 		-- Safety: never allow an old bucket to persist and keep re-attributing spellId
 		-- across later unrelated UNIT_COMBAT(target) ticks. Buckets are meant to live
 		-- only for the short merge window.
 		if existing and type(existing.timestamp) == "number" then
 			local age = t - existing.timestamp
 			if age < 0 or age > 0.20 then
-				self._bestOutgoingByToken[tokenKey] = nil
+				self._bestOutgoingByToken[token] = nil
 				existing = nil
 			end
 		end
@@ -8275,6 +8389,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					self._rawPipeCount = pipeId
 					self._rawPipe[pipeId] = amount
 					H.emit("OUTGOING_DAMAGE_COMBAT", {
+						unit = unit,
 						timestamp = t,
 						rawPipeId = pipeId,
 						amount = amount,
@@ -8356,13 +8471,21 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					and not (ZSBT.ClassDB and ZSBT.ClassDB.ExcludedSpellId
 						and ZSBT.ClassDB.ExcludedSpellId(lastCastId)) then
 					dotBlockedByRecentCast = true
+					-- Auto-repeat wand Shoot keeps "recent cast" true for the
+					-- whole wand session, which blocked every same-school tick.
+					-- A dot pick sitting exactly on its tick beat outranks it.
+					if dotSpellId ~= nil and ZSBT.ClassDB and ZSBT.ClassDB.PreferRangedLine
+						and ZSBT.ClassDB.PreferRangedLine(lastCastId)
+						and self._dotOnTightBeat and self._dotOnTightBeat(self, t, dotSpellId) then
+						dotBlockedByRecentCast = false
+					end
 					-- Era: the cast veto is mutual. self._castSchoolOk exempts player
 					-- casts on Forever (wound schools lie there), so a frequent
 					-- recast like wand Shoot can block a surviving dot pick and
 					-- then take the same wound no-line. When a pick was actually
 					-- vetoed, the blocking cast cannot claim noline either —
 					-- the wound goes generic rather than wearing a wrong name.
-					if eraClient and dotSpellId ~= nil then
+					if eraClient and dotSpellId ~= nil and dotBlockedByRecentCast then
 						blockedDotCastId = lastCastId
 					end
 				end
@@ -8503,6 +8626,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							end
 						end
 						H.emit("OUTGOING_DAMAGE_COMBAT", {
+							unit = unit,
 							timestamp = t,
 							rawPipeId = pipeId,
 							spellId = dotSpellId,
@@ -8594,6 +8718,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 								end
 							end
 								H.emit("OUTGOING_DAMAGE_COMBAT", {
+								unit = unit,
 								timestamp = t,
 								rawPipeId = pipeId,
 								spellId = nil,
@@ -8792,6 +8917,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				self._rawPipeCount = pipeIdR
 				self._rawPipe[pipeIdR] = amount
 				H.emit("OUTGOING_DAMAGE_COMBAT", {
+					unit = unit,
 					timestamp = t,
 					rawPipeId = pipeIdR,
 					spellId = riderSid,
@@ -8812,7 +8938,6 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 		-- Merge window: multiple UNIT_COMBAT(target) hits can arrive per cast.
 		-- Keep only the largest amount in a short window to avoid showing tiny
 		-- proc/secondary values (the root cause of the "300-900 Shadow Bolt" bug).
-		local token = tokenKey
 		local targetName = H.safeUnitName("target")
 		local bucket = self._bestOutgoingByToken[token]
 		if not bucket then
@@ -8827,6 +8952,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			bucket = {
 				timestamp = t,
 				token = token,
+				unit = unit,
 				spellId = spellId,
 				_sidLearn = sidLearn,
 				wandProven = wandProven,
@@ -8865,6 +8991,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				H.auditNote("AUDMSPLIT sid=%s bsid=%s", 
 					H.dbgSafe(spellId), H.dbgSafe(bucket.spellId))
 				H.emit("OUTGOING_DAMAGE_COMBAT", {
+					unit = unit,
 					timestamp = t,
 					rawPipeId = pipeIdM,
 					spellId = spellId,
@@ -8885,6 +9012,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				self._rawPipeCount = pipeIdM
 				self._rawPipe[pipeIdM] = amount
 				H.emit("OUTGOING_DAMAGE_COMBAT", {
+					unit = unit,
 					timestamp = t,
 					rawPipeId = pipeIdM,
 					spellId = nil,
@@ -8908,6 +9036,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				H.auditNote("AUDMSPLIT sid=%s school=%s bschool=%s", 
 					H.dbgSafe(spellId), H.dbgSafe(schoolMask), H.dbgSafe(bucket.schoolMask))
 				H.emit("OUTGOING_DAMAGE_COMBAT", {
+					unit = unit,
 					timestamp = t,
 					rawPipeId = pipeIdM,
 					spellId = spellId,
@@ -8934,6 +9063,13 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				bucket.isCrit = isCrit or bucket.isCrit
 				bucket.schoolMask = schoolMask or bucket.schoolMask
 				bucket.targetName = targetName or bucket.targetName
+				-- Alias reports race: prefer a nameplate token (resolves
+				-- directly) over soft-target/alias tokens for anchoring.
+				if type(unit) == "string" and (bucket.unit == nil or unit:match("^nameplate")) then
+					if bucket.unit == nil or (not (type(bucket.unit) == "string" and bucket.unit:match("^nameplate"))) then
+						bucket.unit = unit
+					end
+				end
 				bucket.targetGUID = safeTargetGUID("target") or bucket.targetGUID
 				bucket.spellId = bucket.spellId or spellId
 			end

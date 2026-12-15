@@ -3662,6 +3662,9 @@ local activeFrames = {}
 local isUnlocked = false
 
 local lockButton = nil
+local mockPlate = nil
+local npEditorActive = false
+local npEditorBoxes = {}
 
 -- Track continuous test state
 local isContinuousTesting = false
@@ -3707,6 +3710,201 @@ local function ResolveFontForArea(areaName)
     return fontFace, fontSize, outlineFlag, fontAlpha
 end
 
+
+------------------------------------------------------------------------
+-- Resolve a unit token to its live nameplate frame. Direct lookup first;
+-- when the token maps to no plate ("softenemy", "targettarget", recycled
+-- slots) scan every live plate and match by unit identity — the same mob
+-- reports wounds under many alias tokens, so identity beats token shape.
+------------------------------------------------------------------------
+ZSBT.ResolveUnitNamePlate = function(u)
+    if type(u) ~= "string" or u == "" then return nil end
+    local getNP = C_NamePlate and C_NamePlate.GetNamePlateForUnit
+    if type(getNP) ~= "function" then return nil end
+    local ok, npf = pcall(getNP, u)
+    if ok and npf and type(npf.GetObjectType) == "function" then
+        return npf
+    end
+    local all = C_NamePlate.GetNamePlates
+    if type(all) ~= "function" or type(UnitIsUnit) ~= "function" then
+        return nil
+    end
+    local okL, list = pcall(all)
+    if not (okL and type(list) == "table") then return nil end
+    for _, pf in ipairs(list) do
+        -- Blizzard plates expose namePlateUnitToken; custom-client
+        -- plates may name the same field unitToken.
+        local tok = pf.namePlateUnitToken or pf.unitToken
+        if type(tok) == "string" then
+            local okU, same = pcall(UnitIsUnit, tok, u)
+            if okU and same == true then return pf end
+        end
+    end
+    return nil
+end
+
+-- Nameplate attach presets: [box edge] -> [plate edge]. npAnchor picks
+-- the pair; xOffset/yOffset are interpreted relative to it.
+ZSBT.NP_ANCHOR_POINTS = {
+    above = { "BOTTOM", "TOP" },
+    below = { "TOP", "BOTTOM" },
+    over  = { "CENTER", "CENTER" },
+    left  = { "RIGHT", "LEFT" },
+    right = { "LEFT", "RIGHT" },
+}
+
+------------------------------------------------------------------------
+-- Nameplate settings model. A plate-anchored area keeps TWO independent
+-- setting sets: the area's own fields drive the screen (fallback)
+-- stream, area.np drives the stream drawn on nameplates. Neither reads
+-- the other — editing one never moves or restyles the other.
+------------------------------------------------------------------------
+local NP_DEFAULTS = {
+    xOffset = 0, yOffset = 6, width = 140, height = 160,
+    npAnchor = "above", npMatchWidth = true,
+    direction = "Up", animation = "Straight", alignment = "Center",
+    animSpeed = 1,
+}
+local NP_KEYS = {
+    xOffset = true, yOffset = true, width = true, height = true,
+    npAnchor = true, npMatchWidth = true,
+    direction = true, animation = true, alignment = true, animSpeed = true,
+    fireworksOrigin = true, parabolaSide = true, parabolaIntensity = true,
+    waterfallStyle = true, font = true,
+}
+ZSBT.NP_AREA_DEFAULTS = NP_DEFAULTS
+
+-- Returns area.np, creating and seeding it on first use. The font is
+-- copied (not referenced) from the screen settings so the plate stream
+-- starts out looking familiar but is independent from then on.
+function ZSBT.EnsureAreaNp(area)
+    if type(area) ~= "table" then return nil end
+    local np = area.np
+    if type(np) ~= "table" then
+        np = {}
+        for k, v in pairs(NP_DEFAULTS) do np[k] = v end
+        if type(area.font) == "table" then
+            local f = {}
+            for k, v in pairs(area.font) do f[k] = v end
+            np.font = f
+        end
+        area.np = np
+    end
+    return np
+end
+
+-- Read-only view of an area with its nameplate settings on top. Cached
+-- per area (weak keys) so the hot emit path allocates nothing.
+local npViewCache = setmetatable({}, { __mode = "k" })
+function ZSBT.NpAreaView(area)
+    local v = npViewCache[area]
+    if v then return v end
+    v = setmetatable({ _npView = true, _npBase = area }, {
+        __index = function(_, k)
+            if NP_KEYS[k] then
+                local np = area.np
+                local val = nil
+                if type(np) == "table" then val = np[k] end
+                if val == nil then val = NP_DEFAULTS[k] end
+                return val
+            end
+            return area[k]
+        end,
+    })
+    npViewCache[area] = v
+    return v
+end
+
+-- True when an area streams onto nameplates ("hits"; legacy "target").
+function ZSBT.IsNpAnchored(area)
+    local m = type(area) == "table" and area.anchorMode or nil
+    return m == "hits" or m == "target"
+end
+
+-- Only OUTGOING hits (the player's and the pet's damage/heals/misses on
+-- other units) may land on a nameplate. Incoming, pet-incoming,
+-- notifications and anything untagged always stay on screen.
+function ZSBT.IsOutgoingMeta(meta)
+    if type(meta) ~= "table" then return false end
+    return meta.stream == "outgoing" or meta.kind == "pet" or meta.kind == "pet_heal"
+end
+
+-- True when at least one outgoing event type routes into this area —
+-- only those areas can usefully anchor to nameplates.
+function ZSBT.AreaReceivesOutgoing(name)
+    local p = ZSBT.db and ZSBT.db.profile
+    if not p or type(name) ~= "string" then return false end
+    local o = type(p.outgoing) == "table" and p.outgoing or {}
+    local dmg = (type(o.damage) == "table" and o.damage.scrollArea) or "Outgoing"
+    local heal = (type(o.healing) == "table" and o.healing.scrollArea) or "Outgoing"
+    local miss = (type(o.misses) == "table" and o.misses.scrollArea) or dmg
+    if name == dmg or name == heal or name == miss then return true end
+    for _, k in ipairs({ "crits", "critDamage", "critHealing" }) do
+        local c = o[k]
+        if type(c) == "table" and c.enabled == true and c.scrollArea == name then return true end
+    end
+    local pets = type(p.pets) == "table" and p.pets or {}
+    local pa = pets.scrollArea or "Outgoing"
+    if name == pa or name == (pets.healScrollArea or pa) then return true end
+    if type(pets.critDamage) == "table" and pets.critDamage.enabled == true
+        and pets.critDamage.scrollArea == name then return true end
+    local routing = type(p.spamControl) == "table" and p.spamControl.routing or nil
+    if type(routing) == "table" and routing.spellRulesDefaultArea == name then return true end
+    local sr = ZSBT.db.char and ZSBT.db.char.spamControl and ZSBT.db.char.spamControl.spellRules
+    if type(sr) == "table" then
+        for _, rule in pairs(sr) do
+            if type(rule) == "table" and rule.enabled ~= false and rule.scrollArea == name then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Which nameplate (if any) this emit should land on. Order: the plate
+-- captured when the wound arrived -> the event's unit -> current target.
+-- Hits on the player/pet with no own plate stay on screen.
+function ZSBT.ResolveAreaPlate(area, meta)
+    if not ZSBT.IsNpAnchored(area) then return nil end
+    local npFor = ZSBT.ResolveUnitNamePlate
+    if type(npFor) ~= "function" then return nil end
+    local mp = type(meta) == "table" and meta.anchorPlate or nil
+    if type(mp) == "table" and type(mp.IsShown) == "function" then
+        local ok, shown = pcall(mp.IsShown, mp)
+        if ok and shown == true then return mp end
+    end
+    local unit = type(meta) == "table" and meta.unit or nil
+    if not (ZSBT.IsSafeString and ZSBT.IsSafeString(unit)) then unit = nil end
+    if unit then
+        local f = npFor(unit)
+        if f then return f end
+        if unit == "player" or unit == "pet" then return nil end
+    end
+    return npFor("target")
+end
+
+-- Box size + attach points for a nameplate view on a given plate.
+function ZSBT.NameplateAnchorLayout(view, plate)
+    local w = tonumber(view.width) or NP_DEFAULTS.width
+    local h = tonumber(view.height) or NP_DEFAULTS.height
+    if view.npMatchWidth ~= false and plate then
+        local pw = (plate.GetWidth and plate:GetWidth()) or 0
+        if pw > 0 then w = pw end
+    end
+    local pair = ZSBT.NP_ANCHOR_POINTS[view.npAnchor or "above"] or ZSBT.NP_ANCHOR_POINTS.above
+    return w, h, pair[1], pair[2]
+end
+
+-- Screen layout (unlock editor + screen streams): always the area's own
+-- geometry, centered on UIParent. Never touches a nameplate.
+local function ApplyAreaAnchor(frame, area)
+    frame:ClearAllPoints()
+    frame:SetSize(tonumber(area.width) or 100, tonumber(area.height) or 200)
+    frame:SetPoint("CENTER", UIParent, "CENTER",
+        tonumber(area.xOffset) or 0, tonumber(area.yOffset) or 0)
+end
+ZSBT.ApplyScrollAreaAnchor = ApplyAreaAnchor
+
 ------------------------------------------------------------------------
 -- Feature A: Unlock/Lock Mode
 ------------------------------------------------------------------------
@@ -3743,7 +3941,11 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
     -- Area name label (centered in frame)
     local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     label:SetPoint("CENTER", frame, "CENTER", 0, 0)
-    label:SetText(areaName)
+    if ZSBT.IsNpAnchored(areaData) then
+        label:SetText(areaName .. "\n|cFFAAAAAA" .. L["(screen fallback)"] .. "|r")
+    else
+        label:SetText(areaName)
+    end
     label:SetTextColor(1, 1, 1, 0.9)
 
     -- Offset readout below the name (updates during drag)
@@ -3867,12 +4069,355 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
 end
 
 ------------------------------------------------------------------------
+-- Nameplate layout editor
+--
+-- A dedicated editing screen for plate-anchored scroll areas: the config
+-- window steps aside, a mock nameplate appears (sized from a live plate
+-- when one exists), and every plate-anchored area gets an outlined box
+-- attached to it using its NAMEPLATE settings (area.np). Boxes drag to
+-- set the offset from the attach edge and resize from the corner grip.
+-- Everything is drawn with plain textures so it renders on every client.
+------------------------------------------------------------------------
+local npEditor = nil
+local npShellWasOpen = false
+
+local function Outline(frame, r, g, b, fillA, edge)
+    edge = edge or 2
+    local bg = frame:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints(frame)
+    bg:SetColorTexture(r, g, b, fillA)
+    local function line()
+        local t = frame:CreateTexture(nil, "BORDER")
+        t:SetColorTexture(r, g, b, 1)
+        return t
+    end
+    local top, bot, lef, rig = line(), line(), line(), line()
+    top:SetPoint("TOPLEFT"); top:SetPoint("TOPRIGHT"); top:SetHeight(edge)
+    bot:SetPoint("BOTTOMLEFT"); bot:SetPoint("BOTTOMRIGHT"); bot:SetHeight(edge)
+    lef:SetPoint("TOPLEFT"); lef:SetPoint("BOTTOMLEFT"); lef:SetWidth(edge)
+    rig:SetPoint("TOPRIGHT"); rig:SetPoint("BOTTOMRIGHT"); rig:SetWidth(edge)
+    frame._bg = bg
+end
+
+-- Plate size: copy a live nameplate's frame size when one is up, so the
+-- attach math in the editor matches what real plates do.
+local function LivePlateSize()
+    local all = C_NamePlate and C_NamePlate.GetNamePlates
+    if type(all) == "function" then
+        local ok, list = pcall(all)
+        if ok and type(list) == "table" and list[1] then
+            local okS, w, h = pcall(list[1].GetSize, list[1])
+            if okS and type(w) == "number" and w > 20 and type(h) == "number" and h > 4 then
+                return w, h
+            end
+        end
+    end
+    return 178, 32
+end
+
+local function CreateMockNameplate()
+    local w, h = LivePlateSize()
+    local f = CreateFrame("Frame", nil, UIParent)
+    f:SetSize(w, h)
+    f:SetFrameStrata("FULLSCREEN_DIALOG")
+    f:SetFrameLevel(1010)
+    f:SetClampedToScreen(true)
+
+    local pos = ZSBT.db.profile.npEditorPlatePos
+    local px = (type(pos) == "table" and tonumber(pos.x)) or 0
+    local py = (type(pos) == "table" and tonumber(pos.y)) or -60
+    f:SetPoint("CENTER", UIParent, "CENTER", px, py)
+
+    -- Faint frame bounds (what the attach math uses) + a nameplate-style
+    -- health bar and name inside it.
+    Outline(f, 1, 1, 1, 0.06, 1)
+    local barW = math.min(w - 8, 140)
+    local barBg = f:CreateTexture(nil, "ARTWORK")
+    barBg:SetSize(barW, 10)
+    barBg:SetPoint("BOTTOM", f, "BOTTOM", 0, 6)
+    barBg:SetColorTexture(0, 0, 0, 0.85)
+    local bar = f:CreateTexture(nil, "ARTWORK", nil, 1)
+    bar:SetPoint("TOPLEFT", barBg, "TOPLEFT", 1, -1)
+    bar:SetPoint("BOTTOMLEFT", barBg, "BOTTOMLEFT", 1, 1)
+    bar:SetWidth((barW - 2) * 0.72)
+    bar:SetTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    bar:SetVertexColor(0.85, 0.12, 0.10, 1)
+    local name = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    name:SetPoint("BOTTOM", barBg, "TOP", 0, 2)
+    name:SetText(L["Mock Nameplate"])
+    name:SetTextColor(1, 0.25, 0.2, 1)
+
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local cx, cy = self:GetCenter()
+        local ux, uy = UIParent:GetCenter()
+        local nx = math.floor(cx - ux + 0.5)
+        local ny = math.floor(cy - uy + 0.5)
+        ZSBT.db.profile.npEditorPlatePos = { x = nx, y = ny }
+        self:ClearAllPoints()
+        self:SetPoint("CENTER", UIParent, "CENTER", nx, ny)
+    end)
+    return f
+end
+
+-- Screen position of a named edge point on a frame.
+local function EdgePos(frame, pt)
+    local l, b = frame:GetLeft(), frame:GetBottom()
+    local w, h = frame:GetWidth(), frame:GetHeight()
+    if not (l and b and w and h) then return 0, 0 end
+    local cx, cy = l + w / 2, b + h / 2
+    if pt == "TOP" then return cx, b + h
+    elseif pt == "BOTTOM" then return cx, b
+    elseif pt == "LEFT" then return l, cy
+    elseif pt == "RIGHT" then return l + w, cy
+    end
+    return cx, cy
+end
+
+-- Which plate edge a dropped box belongs to: fully above / below / beside
+-- the plate pins that edge; anything overlapping the plate centers on it.
+local function PickNpAttach(box, plate)
+    local bl, bb = box:GetLeft(), box:GetBottom()
+    local pl, pb = plate:GetLeft(), plate:GetBottom()
+    if not (bl and bb and pl and pb) then return "above" end
+    local br, bt = bl + box:GetWidth(), bb + box:GetHeight()
+    local pr, pt = pl + plate:GetWidth(), pb + plate:GetHeight()
+    if bb >= pt - 4 then return "above" end
+    if bt <= pb + 4 then return "below" end
+    if br <= pl + 4 then return "left" end
+    if bl >= pr - 4 then return "right" end
+    return "over"
+end
+
+-- Grip corner per attach edge (the free corner) + texture flip so the
+-- grabber art points outward.
+local NP_GRIP = {
+    above = { "TOPRIGHT", -2, -2, 0, 1, 1, 0 },
+    below = { "BOTTOMRIGHT", -2, 2, 0, 1, 0, 1 },
+    left  = { "TOPLEFT", 2, -2, 1, 0, 1, 0 },
+    right = { "TOPRIGHT", -2, -2, 0, 1, 1, 0 },
+    over  = { "BOTTOMRIGHT", -2, 2, 0, 1, 0, 1 },
+}
+
+local NP_ATTACH_LABEL = {
+    above = "Above plate", below = "Below plate", over = "Overlapping plate",
+    left = "Left of plate", right = "Right of plate",
+}
+
+local function LayoutNpBox(box)
+    local area = ZSBT.db.profile.scrollAreas[box.areaName]
+    if not (area and mockPlate) then return end
+    local view = ZSBT.NpAreaView(area)
+    local w, h, bp, pp = ZSBT.NameplateAnchorLayout(view, mockPlate)
+    local x, y = tonumber(view.xOffset) or 0, tonumber(view.yOffset) or 0
+    box:ClearAllPoints()
+    box:SetSize(w, h)
+    box:SetPoint(bp, mockPlate, pp, x, y)
+    if box.grip then
+        local g = NP_GRIP[view.npAnchor] or NP_GRIP.above
+        box.grip:ClearAllPoints()
+        box.grip:SetPoint(g[1], box, g[1], g[2], g[3])
+        box.grip.tex:SetTexCoord(g[4], g[5], g[6], g[7])
+    end
+    if box.info then
+        box.info:SetText(string.format("%s\nX %d  Y %d   %d x %d",
+            L[NP_ATTACH_LABEL[view.npAnchor] or "Above plate"],
+            x, y, math.floor(w + 0.5), math.floor(h + 0.5)))
+    end
+end
+
+local function MakeNpEditorBox(areaName, colorIdx)
+    local c = AREA_COLORS[((colorIdx - 1) % #AREA_COLORS) + 1]
+    local box = CreateFrame("Frame", nil, UIParent)
+    box:SetSize(140, 160)
+    box:SetFrameStrata("FULLSCREEN_DIALOG")
+    box:SetFrameLevel(1020 + colorIdx * 5)
+    box:SetClampedToScreen(true)
+    Outline(box, c.r, c.g, c.b, 0.28, 2)
+    box.areaName = areaName
+
+    local label = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint("TOP", box, "TOP", 0, -6)
+    label:SetText(areaName)
+    label:SetTextColor(1, 1, 1, 1)
+    local info = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info:SetPoint("TOP", label, "BOTTOM", 0, -2)
+    info:SetTextColor(0.85, 0.85, 0.85, 1)
+    box.info = info
+
+    box:SetMovable(true)
+    box:EnableMouse(true)
+    box:RegisterForDrag("LeftButton")
+    box:SetScript("OnMouseDown", function(self)
+        if ZSBT.SetSelectedScrollArea then ZSBT.SetSelectedScrollArea(self.areaName) end
+    end)
+    box:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    box:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local area = ZSBT.db.profile.scrollAreas[self.areaName]
+        if area and mockPlate then
+            local np = ZSBT.EnsureAreaNp(area)
+            np.npAnchor = PickNpAttach(self, mockPlate)
+            local _, _, bp, pp = ZSBT.NameplateAnchorLayout(ZSBT.NpAreaView(area), mockPlate)
+            local bx, by = EdgePos(self, bp)
+            local px, py = EdgePos(mockPlate, pp)
+            np.xOffset = math.floor(bx - px + 0.5)
+            np.yOffset = math.floor(by - py + 0.5)
+        end
+        LayoutNpBox(self)
+        LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+    end)
+
+    -- Resize grip on the box's FREE corner (the edge opposite the one
+    -- pinned to the plate). Custom cursor-tracked sizing: the pinned edge
+    -- stays put and the size is written live, so nothing snaps back.
+    local grip = CreateFrame("Frame", nil, box)
+    grip:SetSize(16, 16)
+    grip:SetFrameLevel(box:GetFrameLevel() + 3)
+    grip:EnableMouse(true)
+    local gtex = grip:CreateTexture(nil, "OVERLAY")
+    gtex:SetAllPoints(grip)
+    gtex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip.tex = gtex
+    box.grip = grip
+    grip:SetScript("OnEnter", function() gtex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight") end)
+    grip:SetScript("OnLeave", function() gtex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up") end)
+    grip:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" or not mockPlate then return end
+        local area = ZSBT.db.profile.scrollAreas[box.areaName]
+        if not area then return end
+        local np = ZSBT.EnsureAreaNp(area)
+        local _, _, bp = ZSBT.NameplateAnchorLayout(ZSBT.NpAreaView(area), mockPlate)
+        local ax, ay = EdgePos(box, bp)
+        np.npMatchWidth = false
+        grip:SetScript("OnUpdate", function()
+            local cx, cy = GetCursorPosition()
+            local sc = box:GetEffectiveScale() or 1
+            cx, cy = cx / sc, cy / sc
+            local w, h
+            if bp == "BOTTOM" then w, h = 2 * math.abs(cx - ax), cy - ay
+            elseif bp == "TOP" then w, h = 2 * math.abs(cx - ax), ay - cy
+            elseif bp == "RIGHT" then w, h = ax - cx, 2 * math.abs(cy - ay)
+            elseif bp == "LEFT" then w, h = cx - ax, 2 * math.abs(cy - ay)
+            else w, h = 2 * math.abs(cx - ax), 2 * math.abs(cy - ay) end
+            np.width = math.floor(math.max(30, math.min(800, w)) + 0.5)
+            np.height = math.floor(math.max(30, math.min(800, h)) + 0.5)
+            LayoutNpBox(box)
+        end)
+    end)
+    grip:SetScript("OnMouseUp", function()
+        grip:SetScript("OnUpdate", nil)
+        LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+    end)
+    return box
+end
+
+local function BuildNpToolbar()
+    local t = CreateFrame("Frame", nil, UIParent)
+    t:SetSize(460, 78)
+    t:SetPoint("TOP", UIParent, "TOP", 0, -90)
+    t:SetFrameStrata("FULLSCREEN_DIALOG")
+    t:SetFrameLevel(1100)
+    Outline(t, 0.35, 0.35, 0.40, 0.92, 1)
+    t._bg:SetColorTexture(0.06, 0.07, 0.09, 0.94)
+    local title = t:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOP", t, "TOP", 0, -8)
+    title:SetText(L["Nameplate Layout Editor"])
+    local hint = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOP", title, "BOTTOM", 0, -4)
+    hint:SetText(L["Drag the plate to move the preview. Drag a box anywhere around the plate; drag its corner grip to resize."])
+    local done = CreateFrame("Button", nil, t, "UIPanelButtonTemplate")
+    done:SetSize(110, 22)
+    done:SetPoint("BOTTOM", t, "BOTTOM", 0, 8)
+    done:SetText(L["Done"])
+    done:SetScript("OnClick", function() ZSBT.HideNameplateEditor() end)
+    t.empty = t:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
+    t.empty:SetPoint("TOP", t, "BOTTOM", 0, -4)
+    t.empty:SetText(L["No scroll areas are anchored to nameplates. Set an area's Anchor to Target nameplate first."])
+    t.empty:Hide()
+    return t
+end
+
+function ZSBT.RefreshNameplateEditor()
+    if not npEditorActive then return end
+    for _, box in pairs(npEditorBoxes) do LayoutNpBox(box) end
+end
+
+function ZSBT.ShowNameplateEditor()
+    ZSBT.HideNameplateEditor()
+    if ZSBT.HideScrollAreaFrames then ZSBT.HideScrollAreaFrames() end
+    local areas = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.scrollAreas
+    if not areas then return end
+    npEditorActive = true
+
+    -- Step the config window aside so the preview is unobstructed; it
+    -- comes back when the editor closes.
+    local shell = ZSBT.ConfigShell
+    npShellWasOpen = false
+    if shell and shell.IsShown and shell:IsShown() and shell.Toggle then
+        npShellWasOpen = true
+        shell:Toggle()
+    end
+
+    mockPlate = CreateMockNameplate()
+    mockPlate:Show()
+    npEditor = npEditor or BuildNpToolbar()
+    npEditor:Show()
+
+    local names = {}
+    for areaName, areaData in pairs(areas) do
+        if ZSBT.IsNpAnchored(areaData) then
+            names[#names + 1] = areaName
+        end
+    end
+    table.sort(names)
+    for i, areaName in ipairs(names) do
+        ZSBT.EnsureAreaNp(areas[areaName])
+        local box = MakeNpEditorBox(areaName, i)
+        npEditorBoxes[areaName] = box
+        LayoutNpBox(box)
+        box:Show()
+    end
+    npEditor.empty:SetShown(#names == 0)
+end
+
+function ZSBT.HideNameplateEditor()
+    local wasActive = npEditorActive
+    npEditorActive = false
+    for _, box in pairs(npEditorBoxes) do
+        box:Hide()
+        box:SetParent(recyclingBin)
+    end
+    wipe(npEditorBoxes)
+    if npEditor then npEditor:Hide() end
+    if mockPlate then
+        mockPlate:Hide()
+        mockPlate:SetParent(recyclingBin)
+        mockPlate = nil
+    end
+    if wasActive and npShellWasOpen then
+        npShellWasOpen = false
+        local shell = ZSBT.ConfigShell
+        if shell and shell.Open then shell:Open() end
+    end
+end
+
+function ZSBT.IsNameplateEditorOpen()
+    return npEditorActive == true
+end
+
+------------------------------------------------------------------------
 -- ShowScrollAreaFrames: Create and display visualization frames for all
 -- configured scroll areas. Called when user clicks "Unlock Scroll Areas".
 ------------------------------------------------------------------------
 function ZSBT.ShowScrollAreaFrames()
     -- Clean up any existing frames first
     ZSBT.HideScrollAreaFrames()
+    if ZSBT.HideNameplateEditor then ZSBT.HideNameplateEditor() end
 
     if not ZSBT.db or not ZSBT.db.profile or not ZSBT.db.profile.scrollAreas then
         return
@@ -3948,6 +4493,7 @@ end
 -- current profile settings (size, position). Called when sliders are adjusted.
 ------------------------------------------------------------------------
 function ZSBT.UpdateScrollAreaFrames()
+    if ZSBT.RefreshNameplateEditor then ZSBT.RefreshNameplateEditor() end
     if not isUnlocked or not ZSBT.db or not ZSBT.db.profile then
         return
     end
@@ -3955,12 +4501,8 @@ function ZSBT.UpdateScrollAreaFrames()
     for areaName, frame in pairs(activeFrames) do
         local areaData = ZSBT.db.profile.scrollAreas[areaName]
         if areaData then
-            -- Update size
-            frame:SetSize(areaData.width, areaData.height)
-            
-            -- Update position
-            frame:ClearAllPoints()
-            frame:SetPoint("CENTER", UIParent, "CENTER", areaData.xOffset, areaData.yOffset)
+            -- Update size+position via the shared anchor layout
+            ZSBT.ApplyScrollAreaAnchor(frame, areaData)
             
             -- Update offset label
             if frame.offsetLabel then
@@ -3981,11 +4523,14 @@ function ZSBT.HideScrollAreaFrames()
     if isContinuousTesting then
         ZSBT.StopContinuousTesting()
     end
+    if ZSBT._areaVizTicker then
+        ZSBT._areaVizTicker:Cancel()
+        ZSBT._areaVizTicker = nil
+    end
 
 	if lockButton then
 		lockButton:Hide()
 	end
-
     for areaName, frame in pairs(activeFrames) do
         frame:Hide()
         frame:SetParent(recyclingBin)  -- Release from UI hierarchy
@@ -4553,7 +5098,82 @@ function ZSBT.FireTestText(text, area, fontFace, fontSize, outlineFlag,
         end
     end
 
-	local parentKey = string.format("test_%d_%d", xOff, yOff)
+	-- Nameplate streams: Display:Emit hands us a nameplate VIEW of the
+	-- area (its independent np settings) plus meta.anchorPlate when the
+	-- hit belongs on a plate. Everything else is a plain screen stream.
+	local anchorUnit = (type(meta) == "table" and ZSBT.IsSafeString
+		and ZSBT.IsSafeString(meta.unit)) and meta.unit or nil
+	local anchorFrame, anchorMode = nil, "screen"
+	if type(area) == "table" and area._npView then
+		local p = type(meta) == "table" and meta.anchorPlate or nil
+		if type(p) == "table" and type(p.IsShown) == "function" then
+			local okS, shown = pcall(p.IsShown, p)
+			if okS and shown == true then anchorFrame, anchorMode = p, "hits" end
+		end
+		if not anchorFrame then
+			-- Plate vanished between emit and render (merge window): fall
+			-- back to the area's own screen geometry, never np offsets on
+			-- the screen.
+			area = area._npBase
+			xOff = (type(area.xOffset) == "number") and area.xOffset or 0
+			yOff = (type(area.yOffset) == "number") and area.yOffset or 0
+			areaW = (type(area.width) == "number") and area.width or 300
+			areaH = (type(area.height) == "number") and area.height or 200
+		end
+	end
+	if ZSBT._ucDropTrace == true and anchorMode ~= "screen" then
+		local zbt = ZSBT.ZBattleText
+		if zbt and zbt.FileLog then
+			-- Where did the plate actually resolve? cx/cy = plate center in
+			-- screen coords, pw = plate width, nm = plate's unit name. When
+			-- the plate is the wrong frame (recycled, hidden, off-screen)
+			-- these numbers make it visible in the log.
+			local cx, cy, pw, nm = "?", "?", "?", "?"
+			if anchorFrame then
+				local okC, rx, ry = pcall(anchorFrame.GetCenter, anchorFrame)
+				if okC then
+					cx = type(rx) == "number" and string.format("%.0f", rx) or "?"
+					cy = type(ry) == "number" and string.format("%.0f", ry) or "?"
+				end
+				local okW, rw = pcall(anchorFrame.GetWidth, anchorFrame)
+				if okW and type(rw) == "number" then pw = string.format("%.0f", rw) end
+				local pTok = anchorFrame.namePlateUnitToken or anchorFrame.unitToken
+				if type(pTok) == "string" and UnitName then
+					local okN, rn = pcall(UnitName, pTok)
+					if okN and type(rn) == "string" then nm = rn end
+				end
+				local okS, vis = pcall(anchorFrame.IsShown, anchorFrame)
+				if okS then pw = pw .. (vis == true and "s" or "h") end
+			end
+			zbt:FileLog("ANCHR mode=%s unit=%s rawU=%s resolved=%s cx=%s cy=%s pw=%s nm=%s",
+				tostring(anchorMode), tostring(anchorUnit),
+				tostring(meta and meta.unit), tostring(anchorFrame ~= nil),
+				cx, cy, pw, nm)
+		end
+	end
+	if anchorFrame then
+		local lw = select(1, ZSBT.NameplateAnchorLayout(area, anchorFrame))
+		if lw and lw > 0 then areaW = lw end
+	end
+	local parentKey
+	if anchorFrame then
+		if anchorMode == "hits" then
+			-- Each plate gets its own parent + lane stack so hits on
+			-- different mobs stream off their own heads.
+			ZSBT._npParentIds = ZSBT._npParentIds or setmetatable({}, {__mode = "k"})
+			local nid = ZSBT._npParentIds[anchorFrame]
+			if not nid then
+				ZSBT._npParentSeq = (ZSBT._npParentSeq or 0) + 1
+				nid = ZSBT._npParentSeq
+				ZSBT._npParentIds[anchorFrame] = nid
+			end
+			parentKey = string.format("np_%s_%d_%d_%d", anchorMode, xOff, yOff, nid)
+		else
+			parentKey = string.format("np_%s_%d_%d", anchorMode, xOff, yOff)
+		end
+	else
+		parentKey = string.format("test_%d_%d", xOff, yOff)
+	end
 
 	-- meta.hostFrame hosts the event on a caller-owned frame (e.g. the
 	-- dedicated level-up frame). The frame's own geometry is authoritative —
@@ -4576,11 +5196,19 @@ function ZSBT.FireTestText(text, area, fontFace, fontSize, outlineFlag,
 
 		-- Only re-anchor when geometry actually changed.  Re-anchoring every event (10-30+/sec
 		-- during AoE) is wasteful because parentKey already encodes the position.
-		if parent._lastW ~= areaW or parent._lastH ~= areaH
+		local boundTo = anchorFrame or UIParent
+		if parent._npBound ~= boundTo or parent._lastW ~= areaW
+		   or parent._lastH ~= areaH
 		   or parent._lastXOff ~= xOff or parent._lastYOff ~= yOff then
 			parent:ClearAllPoints()
 			parent:SetSize(areaW, areaH)
-			parent:SetPoint("CENTER", UIParent, "CENTER", xOff, yOff)
+			if anchorFrame then
+				local _, _, bp, pp = ZSBT.NameplateAnchorLayout(area, anchorFrame)
+				parent:SetPoint(bp, anchorFrame, pp, xOff, yOff)
+			else
+				parent:SetPoint("CENTER", boundTo, "CENTER", xOff, yOff)
+			end
+			parent._npBound = boundTo
 			parent._lastW = areaW; parent._lastH = areaH
 			parent._lastXOff = xOff; parent._lastYOff = yOff
 		end

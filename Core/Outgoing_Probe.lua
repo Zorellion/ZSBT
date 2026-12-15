@@ -516,7 +516,8 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
         local mc = m and m.color
         local color = (type(mc) == "table") and mc
             or {r = 0.70, g = 0.70, b = 0.70}
-        local meta = { probe = true, kind = kind, spellId = evt.spellId }
+        local meta = { probe = true, kind = kind, spellId = evt.spellId,
+            stream = "outgoing", unit = evt.unit, anchorPlate = evt.anchorPlate }
         if mt and m and type(m.icon) == "table" and m.icon[mt] == true
             and ZSBT.ResolveMissIcon then
             -- DODGE/PARRY/BLOCK from an auto class are white-swing avoids
@@ -803,6 +804,8 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
 			isCrit = evt.isCrit == true,
 			school = evt.schoolMask,
 			traceId = evt.traceId,
+			unit = evt.unit,
+			anchorPlate = evt.anchorPlate,
 		}
 		local forceInline = ZSBT and ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general and ZSBT.db.profile.general.forceCritsInline == true
 		if type(resolvedSpellID) == "number" then
@@ -1075,6 +1078,8 @@ function Probe:ProcessOutgoingEvent(evt, isReplay)
             isCrit = evt.isCrit == true,
             school = evt.schoolMask,
             traceId = evt.traceId,
+            unit = evt.unit,
+			anchorPlate = evt.anchorPlate,
         }
 		local forceInline = ZSBT and ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general and ZSBT.db.profile.general.forceCritsInline == true
 		if type(resolvedSpellID) == "number" then

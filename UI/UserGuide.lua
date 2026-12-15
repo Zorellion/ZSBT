@@ -167,7 +167,7 @@ A scroll area is a box on your screen where text appears and moves. ZSBT ships t
 **Positioning:** click **Unlock Scroll Areas**, drag the boxes, then lock. The Quick Control Bar's Unlock button does the same. For exact placement, use the **Geometry** sliders:
 
 - **X Offset / Y Offset:** ±3000 px from screen center.
-- **Width:** 20–800 px. **Height:** 100–600 px.
+- **Width:** 20–800 px. **Height:** 30–600 px.
 
 **Font Override:** leave **Use Global Font** on to use the Master Font. Turn it off to give this area its own face, size, outline and opacity.
 
@@ -190,6 +190,24 @@ A scroll area is a box on your screen where text appears and moves. ZSBT ships t
 - **Test All (Unlocked):** loops samples in every unlocked area every 3 seconds, which is handy while you arrange your layout.
 
 Tips: if lines overlap, increase **Height** or slow the animation slightly. If text gets cut off, widen the area.
+
+### Nameplate scroll areas
+
+Set an area's **Anchor** to **Target nameplate** and each outgoing hit, heal or miss is drawn on the nameplate of the unit it landed on, so damage on several mobs streams off each mob's own head. Requirements and limits:
+
+- Enemy nameplates must be turned on. Hits that can't be tied to a plate use your target's plate; with no plate at all the area shows at its normal screen position.
+- Only outgoing events (yours and your pet's) go onto plates. Incoming damage, pet-incoming and notifications always stay on screen, so the option only appears on areas that outgoing events are routed to.
+
+**Settings For: Nameplate / Screen (fallback)** chooses which of the area's two independent setting sets the Geometry, Font Override and Layout & Animation controls edit. The nameplate set is used when text is drawn on a plate; the screen set is used when no plate exists. Changing one never affects the other.
+
+**Open Nameplate Editor** hides the config window and shows a mock nameplate with every nameplate-anchored area attached to it:
+
+- Drag the mock plate to move the preview.
+- Drag a box to position it. Dropping it fully above, below, left or right of the plate attaches it to that edge; overlapping the plate centers it on the plate.
+- Drag a box's corner grip to resize it (this turns off **Match Nameplate Width**).
+- Click **Done** to close the editor and return to the config.
+
+**Unlock Scroll Areas** only edits screen positions; nameplate-anchored areas appear there labelled "(screen fallback)".
 
 ## Combat Text]==],
 

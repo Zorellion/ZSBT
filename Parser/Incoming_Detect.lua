@@ -192,6 +192,8 @@ function Incoming:ProcessEvent(info)
             timestamp = info.timestamp,
             targetName = info.targetName,
             confidence = info.confidence,
+            unit = info.unit,
+            anchorPlate = info.anchorPlate,
         }
 
 		ev.amountText = safeStrOrNil(ev.amountText)
