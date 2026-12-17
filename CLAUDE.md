@@ -22,7 +22,9 @@ Strictness is context-tiered (`Core:OutgoingStrictnessTier` + `IsAutoRestrictAct
 
 **Forever wound schools**: `UNIT_COMBAT` school masks can misreport there (paladin Seal/Judgement arriving as school-32 was the observed anomaly), so both school vetoes are **uncontested-scoped** on Forever — `castSchoolOk` only enforces the phys boundary solo, and the generic `SchoolAllowed` defer only arms when `autoContested` is active. Once a foreign-attacker stream is detected, both run fully: impossible-school wounds (e.g. a warlock claiming holy/frost hits from co-attackers — confirmed bleed in crowded zones) die or defer-die. Solo Forever keeps the anomaly exemption since no foreign wounds exist to fix.
 
-**Contested feed — `feedAutoCand(self, t)`** (the starvation fix): `autoContested` only sees *bare* wounds that reach a downstream feed site — but wounds claimed by a pending cast emit and return early, and in-instance unattributed wounds were dropped at `BYPASS_INST_UNATTR`/`INST_UNATTR` "without feeding detection" (by design — before the generic-veto existed that was fine). The detector starved in exactly the fights it exists for (audit: armed ~3s of a 167s instance; a foreign *frost* wound on a warlock's target claimed an own `direct` line and displayed). Feeds now run at: `castSchoolOk` concrete mismatches (evaluated regardless of armed state — uncontested claims still pass, but the evidence queues), and all three in-instance unattributed gates (physical restrict branch, non-restrict physical branch, generic-emit convergence). All feed through `feedAutoCand` which dedups same-eval stamps (claim loops hit one wound per candidate — microseconds-apart entries would read as a false cadence pair). The pump's 0.15s defer + MINE-line excuse still applies — own wounds get excused; bare = candidate-foreign → arms. Off-target (`BYPASS_OFFT_INST`) intentionally does NOT feed — foreign cleave on *other* mobs must not arm target contention.
+**Contested feed — `feedAutoCand(self, t, school)`** (the starvation fix): `autoContested` only sees *bare* wounds that reach a downstream feed site — but wounds claimed by a pending cast emit and return early, and in-instance unattributed wounds were dropped at `BYPASS_INST_UNATTR`/`INST_UNATTR` "without feeding detection" (by design — before the generic-veto existed that was fine). The detector starved in exactly the fights it exists for (audit: armed ~3s of a 167s instance; a foreign *frost* wound on a warlock's target claimed an own `direct` line and displayed). Feeds now run at: `castSchoolOk` concrete mismatches (evaluated regardless of armed state — uncontested claims still pass, but the evidence queues), and all three in-instance unattributed gates (physical restrict branch, non-restrict physical branch, generic-emit convergence). All feed through `feedAutoCand` which dedups same-eval stamps (claim loops hit one wound per candidate — microseconds-apart entries would read as a false cadence pair). The pump's 0.15s defer + MINE-line excuse still applies — own wounds get excused; bare = candidate-foreign → arms. Off-target (`BYPASS_OFFT_INST`) intentionally does NOT feed — foreign cleave on *other* mobs must not arm target contention.
+
+**Own-source excuse — `Collector:_ownWoundExplainable(t, school)`** (the false-arming fix): the open-world feed is only the `castSchoolOk` mismatch site, and "not that cast" isn't "foreign" — a pet's physical melee vs pending shadow/fire casts (and wand hits vs shadow casts) fed it constantly, arming `CONTESTED`/`autoRestrict` in solo pet fights and suppressing real wounds (pet melee, DoT crits). Before queueing evidence, `feedAutoCand` now runs a school-aware excuse: `_swingExplainsHit` for school-1, the pet's learned melee cadence (`_notePetMelee` stamps `PET_EMIT`, EMA interval, ±0.3s of predicted beat — pet `cls=pet` lines land ~1.4s late on Forever so line pairing can't excuse), `pendingPetCast` peek for pet abilities, and wand-flight windows (`_wandAt`/`_swingAt.ranged` + `_wandSchool`) for the equipped element. Only unexplained wounds queue as foreign evidence; another player's pet still feeds (nothing of ours explains it). `_feedBusy` guards re-entrancy — the excuse's `pendingPetCast` peek itself reaches `castSchoolOk` and would nest a feed.
 
 **Off-target AoE naming** (era): `resolveOffTargetChannel` lets a live `aoe = true`-flagged `mod.channels` entry (Rain of Fire, Hellfire) claim nameplate wounds — live channel + `dotEntrySchoolEq` school fit + phase-lock to the channel's interval (anchor: `lastTickAt` when stamped, else `startedAt`; ±0.35s boundary), with a melee/ranged line veto (wave line kind on era is unverified, so direct/tick lines can't veto). Burst AoE (Seed of Corruption detonation — not a channel) claims via the cleave fan-out through `mod.castBudgetNames` (name→budget, resolved through `CleanSpellName` since era sids are rank-dependent). Named off-target claims skip the no-combat/contested gates — same proven-claim semantics as `_resolveOffTargetDot`. Channel claims do NOT write `_recentPeriodicSpellAt` (channel sids can't `DotEntry`-resolve — they pollute the pool as `noentry` rejections; the same wart applies to drain emit-refreshes).
 
@@ -544,6 +546,18 @@ except pet melee (0/10 — pet swings never reach the pet stream).
   `_autoContestUntil`. `UnitIsUnit` is secret-gated in combat — read via
   double-pcall (`pcall(fn)` then `pcall(res == true)`), unreadable =
   unknown not false.
+- **Victim-side foreign lines can't veto (fline/fnear):** the mob's
+  counter-swing (`hostileU` line for mob→pet/player) lands same-tick as
+  our pet's hit on Forever's batched feed, so its arrival sat inside
+  the fline window of ~1/3 of pet wounds — claimed `pev=melee` hits
+  included. `_inWoundRing` (stamped on WOUNDs to player/pet/
+  targettarget/party/raid at `handleUnitCombat` entry) now marks those
+  lines victim-side — `takeForeignLine`, `nearestForeignDamageDt`, and
+  `foreignDamageNearer` skip them, and `takeForeignLine` also skips
+  heal lines (parity with the distance check). A real co-attacker's
+  line has no matching incoming wound and still vetoes; a missed veto
+  is safe — unproven wounds die at retry end anyway (fline is only the
+  fast drop).
 - **Companion bug — `_swingProven` stamp ignored pet route + VetoAuto:**
   `emit()` stamped `schoolMask==1, spellId==nil` payloads with
   `_swingProven` whenever `anySwingRecent` fired — and a `ranged` hand
@@ -894,6 +908,9 @@ nothing). `ucdropLog` is a bounded ring; correlate sessions by timestamp.
 | `PHYS_MISS want= school= pool=sid@dt,... [swing=1]` | restrict-phys pending claim failed; pool = queued casts+ages at eval (EMPTY = enqueue refused); `swing=1` = intentionally skipped (predicted white hit) |
 | `PEND_REF sid= why=helpful/nodmg` | cast refused entry into `_pendingCasts` |
 | `HOOKERR fn=` | module hook threw (safeHook swallowed it) |
+| `PETDROP why= ht= pipe=` | pet hit delivered to sink but the drain dropped it — why: `disabled` (pets off), `noval` (no amount AND rawPipe slot gone — pipe-wipe hole during veto defer), `unsafeval`, `rounded0`, `minT`, `notext` |
+| `DEMIT_SKIP why= area= kind=` | `Display:Emit` early-return — `gate` (ShouldEmitNow combat gate), `nil` (nil area/text) |
+| `QEVICT ev= ht=` | pulse bucket full (≥120) — oldest undrained sample evicted silently before this tag existed |
 | `DW seed/observe/claim/hook`, `REND seed/observe/claim` | warrior classifier records |
 | `AUD*` (`AUDPASS`, `AUDROP`, `AUDCLAIM`, `AUDD`, `AUDT`, ...) | audit-sink records — need `/zsbt audit` ON |
 

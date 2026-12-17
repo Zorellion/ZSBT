@@ -3864,6 +3864,10 @@ end
 -- Which nameplate (if any) this emit should land on. Order: the plate
 -- captured when the wound arrived -> the event's unit -> current target.
 -- Hits on the player/pet with no own plate stay on screen.
+-- The "current target" fallback only fits damage/miss metas (their unit
+-- is the victim; an unresolvable token is usually a target alias). A heal
+-- lands on the HEALED unit — an ally with no plate (instances suppress
+-- friendly plates) must stay on screen, never borrow the enemy's.
 function ZSBT.ResolveAreaPlate(area, meta)
     if not ZSBT.IsNpAnchored(area) then return nil end
     local npFor = ZSBT.ResolveUnitNamePlate
@@ -3880,6 +3884,8 @@ function ZSBT.ResolveAreaPlate(area, meta)
         if f then return f end
         if unit == "player" or unit == "pet" then return nil end
     end
+    local kind = type(meta) == "table" and meta.kind or nil
+    if kind == "heal" or kind == "pet_heal" then return nil end
     return npFor("target")
 end
 

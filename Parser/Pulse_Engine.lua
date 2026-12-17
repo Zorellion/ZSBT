@@ -637,6 +637,12 @@ function Engine:collect(eventType, payload)
 
 	-- If full, drop oldest by advancing head (O(1))
 	if self._qCount >= maxSize then
+		local evicted = bucket[self._qHead]
+		local zq = ZSBT and ZSBT.ZBattleText
+		if zq and zq.FileLog then
+			zq:FileLog("QEVICT ev=%s ht=%s",
+				tostring(evicted and evicted.eventType), tostring(evicted and evicted.timestamp))
+		end
 		bucket[self._qHead] = nil
 		self._qHead = self._qHead + 1
 		if self._qHead > maxSize then self._qHead = 1 end
@@ -1433,6 +1439,10 @@ function Engine:flushBucket()
 				if not (petConf and petConf.enabled) then
 					Dbg4("|cFF66CCFF[PETDBG]|r", ("DRAIN pet rawPipeId=%s val=%s (pets disabled)")
 						:format(tostring(rawPipeId), tostring(val)))
+					local zpd = ZSBT and ZSBT.ZBattleText
+					if zpd and zpd.FileLog then
+						zpd:FileLog("PETDROP why=disabled ht=%s", tostring(sample.timestamp))
+					end
 				else
 					local outDl = 0
 					if ZSBT and ZSBT.GetDebugLevel then
@@ -1488,6 +1498,13 @@ function Engine:flushBucket()
 						prefix = "Pet"
 					end
 
+					local zpl = ZSBT and ZSBT.ZBattleText
+					local function petDrop(why)
+						if zpl and zpl.FileLog then
+							zpl:FileLog("PETDROP why=%s ht=%s pipe=%s",
+								tostring(why), tostring(sample.timestamp), tostring(rawPipeId))
+						end
+					end
 					if val ~= nil then
 						if ZSBT.IsSafeNumber(val) then
 							local rounded = math.floor(val + 0.5)
@@ -1552,9 +1569,13 @@ function Engine:flushBucket()
 											text = prefix .. " " .. tostring(rounded)
 										end
 									end
+								else petDrop("minT")
 								end
+							else petDrop("rounded0")
 							end
+						else petDrop("unsafeval")
 						end
+					else petDrop("noval")
 					end
 					if outDl >= 4 then
 						Dbg4("|cFF66CCFF[PETDBG]|r", ("PET event rawPipeId=%s val=%s out=%s")
@@ -1656,6 +1677,7 @@ function Engine:flushBucket()
 						elseif ZSBT.DisplayText then
 							ZSBT.DisplayText(area, text, color, meta)
 						end
+					else petDrop("notext")
 					end
 				end
 			elseif et == "PET_INCOMING_DAMAGE_COMBAT" then

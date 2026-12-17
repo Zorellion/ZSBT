@@ -286,17 +286,34 @@ local function recordForeignLine(t, cls, heal, r, g, b)
     end
 end
 
+-- Victim-side lines can't veto: a foreign-classed line bracketed by a
+-- WOUND on us (UNIT_COMBAT player/pet/targettarget/party/raid) is the
+-- mob fighting back, not a co-attacker on our target. On Forever the
+-- counter-swing is batched same-tick as our pet's hit, so its line
+-- lands inside the veto window of every pet wound — it ate ~37% of
+-- them before this check. Missing a veto is safe: an unproven wound
+-- still dies at retry end; fline only saves the cycle.
+local function foreignLineIsSelfVictim(at)
+    local ec = ZSBT.Parser and ZSBT.Parser.EventCollector
+    return ec ~= nil and type(ec._incomingWoundNear) == "function"
+        and ec:_incomingWoundNear(at, 0.45) == true
+end
+
 -- Consume the nearest unconsumed foreign-source line within `window` of
 -- tHit: proof a non-self source produced a combat event at that instant.
 -- Used at flush when no own line claimed the wound — turns "unproven"
--- into "provably foreign".
+-- into "provably foreign". Heal lines can't prove a wound (a foreign
+-- heal painting near a hit says nothing about who dealt it), and
+-- victim-side lines (the mob hitting US) are retaliation, not a second
+-- attacker — both are skipped.
 local function takeForeignLine(tHit, window)
     local best, bestDt
     for i = 1, #ZB._foreignLines do
         local l = ZB._foreignLines[i]
-        if not l.consumed then
+        if not l.consumed and l.heal ~= true then
             local dt = math.abs(l.at - tHit)
-            if dt <= window and (bestDt == nil or dt < bestDt) then
+            if dt <= window and (bestDt == nil or dt < bestDt)
+                and not foreignLineIsSelfVictim(l.at) then
                 best, bestDt = i, dt
             end
         end
@@ -491,7 +508,7 @@ local function nearestForeignDamageDt(tHit)
     local best
     for i = 1, #ZB._foreignLines do
         local l = ZB._foreignLines[i]
-        if l.heal ~= true then
+        if l.heal ~= true and not foreignLineIsSelfVictim(l.at) then
             local dt = math.abs(l.at - tHit)
             if best == nil or dt < best then best = dt end
         end
@@ -532,7 +549,7 @@ local function foreignDamageNearer(tHit, lineIdx)
     local ownLead = tHit - l.at
     for i = 1, #ZB._foreignLines do
         local f = ZB._foreignLines[i]
-        if f.heal ~= true
+        if f.heal ~= true and not foreignLineIsSelfVictim(f.at)
             and math.abs(f.at - tHit) < ownDt
             and math.abs((tHit - f.at) - ownLead) <= FNEAR_LEAD_EPS then
             return true

@@ -95,7 +95,20 @@ end
 -- sites can see the same wound (claim-loop candidates, bypass→generic
 -- convergence), and same-eval stamps microseconds apart would read as
 -- a cadence pair and false-arm.
-local function feedAutoCand(self, t)
+local function feedAutoCand(self, t, school)
+	-- Re-entrancy: the excuse consults pendingPetCast, whose own
+	-- castSchoolOk evaluation reaches this same feed — a nested call is
+	-- subordinate evidence, not a new candidate; drop it.
+	if self._feedBusy then return end
+	-- Own-source excuse: a wound our own damage could have produced is
+	-- never second-attacker evidence. School-mismatch feeds are "not
+	-- that cast", not "foreign" — the pet's melee cadence (or a wand's
+	-- element) against pending shadow/fire casts used to arm CONTESTED
+	-- in solo fights and suppress real hits.
+	self._feedBusy = true
+	local excused = self:_ownWoundExplainable(t, school)
+	self._feedBusy = nil
+	if excused then return end
 	local pend = self._autoCandPend
 	if type(pend) ~= "table" then
 		pend = {}
@@ -373,7 +386,7 @@ castSchoolOk = function(self, spellId, school)
 			end
 			if mismatch == true then
 				local tN = now()
-				feedAutoCand(self, tN)
+				feedAutoCand(self, tN, school)
 				if autoContested and autoContested(self, tN, false) then
 					return false
 				end
@@ -2074,6 +2087,7 @@ local function queuePendingHotHeal(self, unit, t, amount, school, isCrit)
 						auditNote("AUDH unit=%s sid=%s defer=1", 
 							dbgSafe(e.unit), tostring(hsid))
 						emit("OUTGOING_HEAL_COMBAT", {
+							unit = e.unit,
 							timestamp = e.t,
 							rawPipeId = pipeId,
 							amountText = (ZSBT.IsSafeNumber(e.amount) and tostring(e.amount)) or nil,
@@ -2556,6 +2570,51 @@ local function swingExplainsHit(self, t)
 	end
 	if self._swingSupported ~= true then return true end
 	return anySwingRecent(self, t)
+end
+
+-- Killing-blow grace: the wound that kills the target arrives as the
+-- mob flips to dead, so UnitCanAttack / UnitAffectingCombat already read
+-- false at wound-arrival and every "fight is live" ownership proof fails
+-- — the killing blow alone was always dropped. Stamp the first false
+-- read after the state was once observed live and count the next 0.5s
+-- as still-live: only wounds already in flight at the kill can land in
+-- that window (a corpse takes no new damage, and targeting another
+-- hostile reads true and clears the stamp). A target never seen
+-- attackable gets no grace — friendly-target noise streams stay filtered.
+-- Returns nil when the API or the secret value can't be classified —
+-- callers treat nil as "don't gate", matching the old pcall-fail path.
+function Collector:_targetAttackableAt(t)
+	if not UnitCanAttack then return nil end
+	local ok, atk = pcall(UnitCanAttack, "player", "target")
+	if not ok then return nil end
+	local okT, isT = pcall(_secTrue, atk)
+	if okT and isT == true then
+		self._targetAtkSeen = true
+		self._targetUnatkAt = nil
+		return true
+	end
+	local okF, isF = pcall(_secEq, atk, false)
+	if not (okF and isF == true) then return nil end
+	if not self._targetAtkSeen then return false end
+	if type(self._targetUnatkAt) ~= "number" then self._targetUnatkAt = t end
+	return (t - self._targetUnatkAt) <= 0.5 and true or false
+end
+
+function Collector:_playerInCombatAt(t)
+	if not UnitAffectingCombat then return nil end
+	local ok, res = pcall(UnitAffectingCombat, "player")
+	if not ok then return nil end
+	local okT, isT = pcall(_secTrue, res)
+	if okT and isT == true then
+		self._inCombatSeen = true
+		self._outOfCombatAt = nil
+		return true
+	end
+	local okF, isF = pcall(_secEq, res, false)
+	if not (okF and isF == true) then return nil end
+	if not self._inCombatSeen then return false end
+	if type(self._outOfCombatAt) ~= "number" then self._outOfCombatAt = t end
+	return (t - self._outOfCombatAt) <= 0.5 and true or false
 end
 
 -- Contention detection for unattributed physical hits. UC carries no
@@ -3586,6 +3645,74 @@ local function familyRecordInFlight(self, spellId, dt)
 	if type(f) ~= "number" or not (ZSBT.IsSafeNumber
 		and ZSBT.IsSafeNumber(f)) then return true end
 	return dt >= math.max(0.05, f - 0.35) and dt <= f + 0.45
+end
+
+-- Own-source excuse for contested evidence (feedAutoCand). A wound is
+-- only foreign-attacker evidence when nothing we own could have made
+-- it — checked school-aware so a foreign wound of the wrong element
+-- can't hide behind our swing.
+function Collector:_petSwingExplains(t)
+	local lastAt = self._petMeleeAt
+	if type(lastAt) ~= "number" then return false end
+	local interval = self._petMeleeInterval
+	if type(interval) ~= "number" and UnitAttackSpeed then
+		local ok, s = pcall(UnitAttackSpeed, "pet")
+		if ok and ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(s) and s > 0.5 then
+			interval = s
+		end
+	end
+	if type(interval) ~= "number" or interval <= 0.5 then return false end
+	local dt = t - lastAt
+	if dt < -0.05 or dt > interval * 3 + 0.5 then return false end
+	local frac = (dt / interval) % 1
+	frac = math.min(frac, 1 - frac)
+	return frac * interval <= 0.30
+end
+
+function Collector:_wandShotPlausible(t, school)
+	if not (ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)) then return false end
+	if school == 1 then return false end
+	local ws = self._wandSchool
+	if type(ws) == "number" and ws ~= school then return false end
+	local swAt = self._swingAt and self._swingAt.ranged
+	if type(swAt) == "number" then
+		local d = t - swAt
+		if d >= 0.05 and d <= 2.0 then return true end
+	end
+	local lastAt = self._wandAt
+	if type(lastAt) == "number" then
+		local d = t - lastAt
+		if d >= 0 and d <= 3.0 then return true end
+	end
+	return false
+end
+
+-- Pet melee cadence anchor: own pet hits explain own wounds — a
+-- school-1 wound on the pet's beat is never contested evidence.
+function Collector:_notePetMelee(t)
+	local prev = self._petMeleeAt
+	self._petMeleeAt = t
+	if type(prev) == "number" then
+		local gap = t - prev
+		if gap >= 0.8 and gap <= 4.0 then
+			local cur = self._petMeleeInterval
+			self._petMeleeInterval = (type(cur) == "number")
+				and (cur * 0.7 + gap * 0.3) or gap
+		end
+	end
+end
+
+function Collector:_ownWoundExplainable(t, school)
+	if self:_swingExplainsHit(t) then return true end
+	if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school) then
+		if school == 1 then
+			if self:_petSwingExplains(t) then return true end
+		elseif self:_wandShotPlausible(t, school) then
+			return true
+		end
+	end
+	if pendingPetCast(self, t, 1.5, school) ~= nil then return true end
+	return false
 end
 
 -- The picked sid is the live channel itself: its ticks must bypass the
@@ -5047,6 +5174,25 @@ local function resolveRecentSpellIdByName(self, wantName, tNow)
 	return bestId
 end
 
+local DEDUP_WINDOW = 0.10 -- 100ms window
+
+-- Deduplication: outgoing can be detected via UNIT_COMBAT (target) and
+-- also via UNIT_HEALTH deltas. When both fire, we prefer the UNIT_COMBAT
+-- path (it carries crit + school) and suppress the near-simultaneous
+-- health delta to avoid duplicate lines.
+local OUTGOING_HEALTH_DEDUP_WINDOW = 0.12
+-- White swings (isAuto / spellId == nil) can be reported through both the
+-- physical and non-physical UNIT_COMBAT branches in the same tick because the
+-- school field is unreliable on Midnight. Auto-attack swing timers cannot go
+-- below ~0.5s even with haste and autos cannot cleave, so a short window only
+-- collapses duplicate reports of the same swing.
+local AUTO_OUTGOING_DEDUP_WINDOW = 0.35
+-- Pet outgoing can be reported by multiple sources for the same swing:
+-- UNIT_COMBAT("target") fallback (sometimes delivered twice), chat
+-- "Your pet hits" lines, and the DK guardian path. Pet attack speed cannot
+-- go below ~0.5s, so a short window only collapses duplicate reports.
+local PET_OUTGOING_DEDUP_WINDOW = 0.35
+
 function Collector:handleChatSelfDamage(event, msg)
 	if not msg or type(msg) ~= "string" then return end
 	local isSafeMsg = true
@@ -5887,7 +6033,7 @@ function Collector:handleCombatTextUpdate(arg1)
 			-- devoured the next distinct hit's only report on Forever).
 			self._ctDamageQueue = self._ctDamageQueue or {}
 			local dq = self._ctDamageQueue
-			while dq[1] and (tNow - dq[1].t) > H.DEDUP_WINDOW do table.remove(dq, 1) end
+			while dq[1] and (tNow - dq[1].t) > DEDUP_WINDOW do table.remove(dq, 1) end
 			local cf = ctSpellId and SpellFacts(ctSpellId)
 			dq[#dq + 1] = {
 				t = tNow,
@@ -5985,7 +6131,7 @@ function Collector:handleCombatTextUpdate(arg1)
 		local tH = now()
 		self._ctHealQueue = self._ctHealQueue or {}
 		local hq = self._ctHealQueue
-		while hq[1] and (tH - hq[1].t) > H.DEDUP_WINDOW do table.remove(hq, 1) end
+		while hq[1] and (tH - hq[1].t) > DEDUP_WINDOW do table.remove(hq, 1) end
 		local hf = ctSpellId and SpellFacts(ctSpellId)
 		hq[#hq + 1] = {
 			t = tH,
@@ -6210,7 +6356,6 @@ Collector._dbgLastUnitCombatPlayerAt = 0
 Collector._dbgLastCombatTextDamageAt = 0
 Collector._lastPlayerHealthDamageAt = 0
 Collector._lastPlayerHealthSecretAt = 0
-local DEDUP_WINDOW = 0.10 -- 100ms window
 
 -- Deduplication: outgoing can be detected via UNIT_COMBAT (target) and
 -- also via UNIT_HEALTH deltas. When both fire, we prefer the UNIT_COMBAT
@@ -6220,18 +6365,6 @@ Collector._lastOutgoingCombatAt = Collector._lastOutgoingCombatAt or 0
 Collector._lastOutgoingCombatTargetName = Collector._lastOutgoingCombatTargetName or nil
 Collector._lastOutgoingCombatTargetGUID = Collector._lastOutgoingCombatTargetGUID or nil
 Collector._lastAutoOutgoingAt = Collector._lastAutoOutgoingAt or 0
-local OUTGOING_HEALTH_DEDUP_WINDOW = 0.12
--- White swings (isAuto / spellId == nil) can be reported through both the
--- physical and non-physical UNIT_COMBAT branches in the same tick because the
--- school field is unreliable on Midnight. Auto-attack swing timers cannot go
--- below ~0.5s even with haste and autos cannot cleave, so a short window only
--- collapses duplicate reports of the same swing.
-local AUTO_OUTGOING_DEDUP_WINDOW = 0.35
--- Pet outgoing can be reported by multiple sources for the same swing:
--- UNIT_COMBAT("target") fallback (sometimes delivered twice), chat
--- "Your pet hits" lines, and the DK guardian path. Pet attack speed cannot
--- go below ~0.5s, so a short window only collapses duplicate reports.
-local PET_OUTGOING_DEDUP_WINDOW = 0.35
 
 -- Detect incoming player damage/healing from UNIT_COMBAT.
 -- In 12.0, the `action` string arg may be tainted. Rather than checking
@@ -6398,11 +6531,57 @@ local function isCorroboratedHugePetHit(self, restrict, tNow, amt)
 	return true
 end
 
+-- Ring of recent WOUNDs on friendly-victim tokens (player/pet/
+-- targettarget/party/raid): proof that a foreign-classed combat line
+-- near such a stamp is the mob fighting back at us, not a second
+-- attacker on our target.
+function Collector:_noteIncomingWound(unit, t)
+	if type(unit) ~= "string" then return end
+	local ok, friendly = pcall(function()
+		return unit == "player" or unit == "pet" or unit == "targettarget"
+			or unit:match("^party%d+$") ~= nil or unit:match("^raid%d+$") ~= nil
+	end)
+	if not ok or friendly ~= true then return end
+	local r = self._inWoundRing
+	if type(r) ~= "table" then
+		r = {}
+		self._inWoundRing = r
+	end
+	r[#r + 1] = t
+	while #r > 0 and (t - r[1]) > 4.0 do
+		table.remove(r, 1)
+	end
+	if #r > 16 then table.remove(r, 1) end
+end
+
+-- True when a friendly-victim wound arrived within `window` of `at`:
+-- the foreign line at `at` belongs to the mob's attack on us, so it
+-- cannot veto an outgoing wound as a co-attacker's hit.
+function Collector:_incomingWoundNear(at, window)
+	local r = self._inWoundRing
+	if type(r) ~= "table" or type(at) ~= "number" then return false end
+	local w = window or 0.45
+	for i = #r, 1, -1 do
+		local d = r[i] - at
+		if d <= w and d >= -w then return true end
+		if d < -w then break end
+	end
+	return false
+end
+
 function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 	-- Token as delivered, before the nameplate/softenemy -> "target" remap
 	-- below: the wound dedup uses it to tell a real cross-token re-report
 	-- from two distinct hits on the same target.
 	local rawUnit = unit
+	-- Victim-side stamp: a WOUND on a friendly-victim token is the mob
+	-- hitting US — the matching foreign-classed combat line is
+	-- retaliation, not a co-attacker on our target (the ZB foreign-line
+	-- veto skips lines bracketed by one; see foreignLineIsSelfVictim).
+	local iaStr = (ZSBT.IsSafeString and ZSBT.IsSafeString(action)) and action or nil
+	if iaStr == "WOUND" then
+		self:_noteIncomingWound(rawUnit, H.now())
+	end
 	-- ucdrop raw trace: log every UNIT_COMBAT event shape so we can see
 	-- what Retail actually delivers for target/minion damage (secret
 	-- actions, nil amounts, non-WOUND verbs). Throttled per unit.
@@ -7330,6 +7509,10 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 							petSid = ZSBT.ClassDB.ResolvePetMelee(self)
 							petEvidence = petSid and "melee" or nil
 						end
+						if ZSBT.IsSafeNumber and ZSBT.IsSafeNumber(school)
+							and school == 1 then
+							self:_notePetMelee(t)
+						end
 						local zbt2 = ZSBT.ZBattleText
 						if zbt2 and zbt2.FileLog then
 							zbt2:FileLog("PET_EMIT ht=%.3f school=%s psid=%s pev=%s tok=%s", 
@@ -7414,8 +7597,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 		-- signals in 12.0. Never treat non-attackable targets as outgoing *damage*.
 		-- However, allow HEAL so outgoing healing can still be shown.
 		if UnitCanAttack and actionStr ~= "HEAL" then
-			local okH2, h2 = pcall(UnitCanAttack, "player", "target")
-			if okH2 and h2 == false then
+			if self:_targetAttackableAt(t) == false then
 				-- A non-attackable target's non-HEAL amount events are a
 				-- continuous damage-class stream (its own regen/noise),
 				-- not heals — real outgoing heals always arrive with a
@@ -7971,7 +8153,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					-- either emits it generic or kills it. Without this
 					-- the BYPASS wounds (which continue to line pairing)
 					-- never arm contested and keep stealing own lines.
-					feedAutoCand(self, t)
+					feedAutoCand(self, t, school)
 					-- v2: MY_PET/MINE lines can still prove unattributed
 					-- wounds in instances (pet melee, autos); FLIN vetoes
 					-- the guaranteed co-attacker's hits at flush instead.
@@ -7993,11 +8175,8 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				-- has no source attribution in 12.0. Gate aggressively to minimize
 				-- follower/party melee misattribution.
 				local canShow = true
-				if UnitCanAttack then
-					local okAtk, atk = pcall(UnitCanAttack, "player", "target")
-					if okAtk and atk == false then
-						canShow = false
-					end
+				if self:_targetAttackableAt(t) == false then
+					canShow = false
 				end
 				if canShow then
 					local speed = nil
@@ -8088,7 +8267,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 			-- swinging. This reduces leakage when other players are also attacking your target.
 			if (restrict ~= true) and (quietMode ~= true) and (spellId == nil) then
 				if inInst == true then
-					feedAutoCand(self, t)
+					feedAutoCand(self, t, school)
 					if H.zbtVetoActive() then
 						H.dbgDrop("BYPASS_INST_UNATTR", self._castToken, school)
 					else
@@ -8100,19 +8279,14 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					return
 				end
 				local okSwing = true
-				local inPlayerCombat = false
-				if UnitAffectingCombat then
-					local okC, res = pcall(UnitAffectingCombat, "player")
-					if okC and type(res) == "boolean" then inPlayerCombat = res end
-				end
+				local inPlayerCombat = (self:_playerInCombatAt(t) == true)
 				if not inPlayerCombat then
 					okSwing = false
 				end
 				local canAtk = nil
 				if okSwing and UnitCanAttack then
-					local okA, a = pcall(UnitCanAttack, "player", "target")
-					if okA then canAtk = a end
-					if a == false then
+					canAtk = self:_targetAttackableAt(t)
+					if canAtk == false then
 						okSwing = false
 					end
 				end
@@ -8680,15 +8854,10 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 					local allowAutoHere = (restrict ~= true and quietMode ~= true)
 						or (quietMode == true and H.isQuietOutgoingAutoAttacks() == true)
 					if allowAutoHere then
-						local inPlayerCombat = false
-						if UnitAffectingCombat then
-							local okC, res = pcall(UnitAffectingCombat, "player")
-							if okC and type(res) == "boolean" then inPlayerCombat = res end
-						end
+						local inPlayerCombat = (self:_playerInCombatAt(t) == true)
 						local canAtk = true
 						if UnitCanAttack then
-							local okA, a = pcall(UnitCanAttack, "player", "target")
-							if okA and a == false then canAtk = false end
+							if self:_targetAttackableAt(t) == false then canAtk = false end
 						end
 						if inPlayerCombat and canAtk and (not (members and members > 1))
 							and (not inInst)
@@ -8890,7 +9059,7 @@ function Collector:handleUnitCombat(unit, action, descriptor, amount, school)
 				-- survived the named paths feeds the detector here — in
 				-- an instance these are the bare wounds the detector was
 				-- built for, and dropping them without feeding starved it.
-				feedAutoCand(self, t)
+				feedAutoCand(self, t, school)
 				if H.zbtVetoActive() then
 					H.dbgDrop("BYPASS_INST_UNATTR", self._castToken, school)
 				else

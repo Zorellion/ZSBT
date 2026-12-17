@@ -491,6 +491,10 @@ function Display:Emit(areaName, text, color, meta)
 
     if not isNotification then
         if ZSBT.Core and ZSBT.Core.ShouldEmitNow and not ZSBT.Core:ShouldEmitNow() then
+            if ZSBT._ucDropTrace == true and ZSBT.ZBattleText and ZSBT.ZBattleText.FileLog then
+                ZSBT.ZBattleText:FileLog("DEMIT_SKIP why=gate area=%s kind=%s",
+                    tostring(areaName), tostring(meta and meta.kind))
+            end
             if tok and ZSBT.Addon and ZSBT.Addon.PerfEnd then ZSBT.Addon:PerfEnd(tok) end
             return
         end
@@ -519,6 +523,10 @@ function Display:Emit(areaName, text, color, meta)
     -- text may be a tainted secret value — do NOT compare it directly.
     -- Use type() checks instead of truthiness tests.
     if type(areaName) == "nil" or type(text) == "nil" then
+        if ZSBT._ucDropTrace == true and ZSBT.ZBattleText and ZSBT.ZBattleText.FileLog then
+            ZSBT.ZBattleText:FileLog("DEMIT_SKIP why=nil area=%s kind=%s",
+                tostring(areaName), tostring(meta and meta.kind))
+        end
 		if tok and ZSBT.Addon and ZSBT.Addon.PerfEnd then ZSBT.Addon:PerfEnd(tok) end
         return
     end
