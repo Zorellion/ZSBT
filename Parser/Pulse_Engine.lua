@@ -1722,16 +1722,42 @@ function Engine:flushBucket()
 								end
 							end
 							local color
+							local petCritIn = petConf and petConf.critIncoming
 							local baseCol = petConf and petConf.incomingDamageColor
-							local critCol = petConf and petConf.incomingDamageCritColor
-							if sample.isCrit == true and type(critCol) == "table" then
-								color = { r = critCol.r or 1.00, g = critCol.g or 0.80, b = critCol.b or 0.20 }
-							elseif type(baseCol) == "table" then
-								color = { r = baseCol.r or 1.00, g = baseCol.g or 0.30, b = baseCol.b or 0.30 }
-							else
-								color = _PET_IN_DMG_COLOR_BASE
+							local critCol = (petCritIn and petCritIn.color) or (petConf and petConf.incomingDamageCritColor)
+							if sample.isCrit == true then
+								local sc = (petCritIn and petCritIn.useSchoolColors == true)
+									and ZSBT.SchoolColorFromMask(sample.schoolMask) or nil
+								if sc then
+									color = sc
+								elseif type(critCol) == "table" then
+									color = { r = critCol.r or 1.00, g = critCol.g or 0.80, b = critCol.b or 0.20 }
+								end
+							end
+							if color == nil then
+								if type(baseCol) == "table" then
+									color = { r = baseCol.r or 1.00, g = baseCol.g or 0.30, b = baseCol.b or 0.30 }
+								else
+									color = _PET_IN_DMG_COLOR_BASE
+								end
 							end
 							local meta = { kind = "pet_in_damage", isCrit = sample.isCrit == true, school = sample.schoolMask, traceId = sample.traceId, unit = sample.unit, anchorPlate = sample.anchorPlate }
+							-- Incoming pet crit styling: sticky flags + optional
+							-- routing mirror the outgoing pet crit merge path.
+							if sample.isCrit == true and type(petCritIn) == "table" then
+								if petCritIn.sticky ~= false then
+									meta.stickyCrit = true
+									meta.stickyJiggle = (petCritIn.stickyJiggle ~= false)
+									meta.stickyScale = 1.12
+									meta.stickyDurationMult = 1.25
+								end
+								local forceInline = prof and prof.general and prof.general.forceCritsInline == true
+								if (not forceInline) and petCritIn.enabled == true
+									and type(petCritIn.scrollArea) == "string" and petCritIn.scrollArea ~= "" then
+									area = petCritIn.scrollArea
+									meta.critRouted = true
+								end
+							end
 							if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
 								ZSBT.Core.Display:Emit(area, text, color, meta)
 							elseif ZSBT.DisplayText then

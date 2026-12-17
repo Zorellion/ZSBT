@@ -1227,6 +1227,8 @@ local function AE_StepCrack(ev)
 		local cd
 		if ev.meta and ev.meta.kind == "pet" then
 			cd = prof and prof.pets and prof.pets.critDamage
+		elseif ev.meta and ev.meta.kind == "pet_in_damage" then
+			cd = prof and prof.pets and prof.pets.critIncoming
 		elseif ev.meta and ev.meta.kind == "heal" then
 			local sd = prof and prof[ev.meta and ev.meta.stream == "incoming" and "incoming" or "outgoing"]
 			cd = sd and sd.critHealing
@@ -1386,25 +1388,49 @@ local function AE_StepCrack(ev)
 		if prog < cr.at then return end
 		cr.state = "live"
 		cr.t0 = el
-		-- Pin the impact to the area at the text's current position: the
-		-- effect stays where the hit landed while the text carries on.
-		if ev.parent and type(ev._zsbtPlacedX) == "number" then
+		if cr.style == "school" then
+			-- School bursts orbit/sweep around the text — anchor to the
+			-- FontString so the sprites ride it while it scrolls. ev.fs
+			-- outlives the crack (AE_ReleaseCrack runs before it recycles).
+			if ev.fs then
+				cr.aframe, cr.ap, cr.ax, cr.ay = ev.fs, "CENTER", 0, 0
+			end
+		elseif ev.parent and type(ev._zsbtPlacedX) == "number" then
+			-- Decals (crack/blood) land at the text's center and stay put:
+			-- the FontString hugs its glyphs, so its center is the placed
+			-- corner plus half the string size in the point's direction.
+			-- GetCenter can't be read under taint — the placed offsets are
+			-- the same safe numbers the text was just positioned with.
 			local pp = ev._zsbtPlacedPoint or "CENTER"
 			local px, py = ev._zsbtPlacedX, ev._zsbtPlacedY or 0
-			cr.aframe, cr.ap, cr.ax, cr.ay = ev.parent, pp, px, py
+			local fw, fh = 0, ev.effectiveFontSize or ev.fontSize or 18
+			if ev.fs then
+				local okW, w = pcall(ev.fs.GetWidth, ev.fs)
+				if okW and type(w) == "number"
+					and (not ZSBT.IsSafeNumber or ZSBT.IsSafeNumber(w)) then fw = w end
+				local okH, h = pcall(ev.fs.GetHeight, ev.fs)
+				if okH and type(h) == "number"
+					and (not ZSBT.IsSafeNumber or ZSBT.IsSafeNumber(h)) then fh = h end
+			end
+			local cx, cy = px, py
+			if pp:find("LEFT") then cx = px + fw / 2
+			elseif pp:find("RIGHT") then cx = px - fw / 2 end
+			if pp:find("TOP") then cy = py - fh / 2
+			elseif pp:find("BOTTOM") then cy = py + fh / 2 end
+			cr.aframe, cr.ap, cr.ax, cr.ay = ev.parent, pp, cx, cy
 			if cr.crack then
 				cr.crack:ClearAllPoints()
-				cr.crack:SetPoint("CENTER", ev.parent, pp, px, py)
+				cr.crack:SetPoint("CENTER", ev.parent, pp, cx, cy)
 			end
 			cr.flash:ClearAllPoints()
-			cr.flash:SetPoint("CENTER", ev.parent, pp, px, py)
+			cr.flash:SetPoint("CENTER", ev.parent, pp, cx, cy)
 			if cr.sats then
 				local base = (ev.effectiveFontSize or ev.fontSize or 18) * 3.0 * cr.scale
 				for _, s in ipairs(cr.sats) do
 					s.tex:ClearAllPoints()
 					s.tex:SetPoint("CENTER", ev.parent, pp,
-						px + math.cos(s.ang) * s.rad * base * 0.5,
-						py + math.sin(s.ang) * s.rad * base * 0.5)
+						cx + math.cos(s.ang) * s.rad * base * 0.5,
+						cy + math.sin(s.ang) * s.rad * base * 0.5)
 				end
 			end
 		elseif ev.fs then
@@ -1612,6 +1638,8 @@ local function AE_StepShake(ev)
 		local cd
 		if ev.meta and ev.meta.kind == "pet" then
 			cd = prof and prof.pets and prof.pets.critDamage
+		elseif ev.meta and ev.meta.kind == "pet_in_damage" then
+			cd = prof and prof.pets and prof.pets.critIncoming
 		else
 			local bk = (ev.meta and ev.meta.kind == "heal") and "critHealing" or "critDamage"
 			local sd = prof and prof[ev.meta and ev.meta.stream == "incoming" and "incoming" or "outgoing"]
@@ -3052,7 +3080,7 @@ local function AE_UpdateEvent(ev, dt)
 		ev.fs:SetPoint(point, ev.parent, point, xOff2, yPlaced)
 		placedY = yPlaced
 	end
-	-- Stash the frame-space position for the impact-crack freeze: secret
+	-- Stash the frame-space position for the impact-decal freeze: secret
 	-- geometry reads (GetCenter) can't be used under taint, but these are
 	-- the same safe offsets the text was just placed with.
 	ev._zsbtPlacedPoint = placedPoint
@@ -3661,7 +3689,9 @@ local activeFrames = {}
 -- Track unlock state
 local isUnlocked = false
 
-local lockButton = nil
+local navBar = nil
+local navButtons = {}
+local gridFrame = nil
 local mockPlate = nil
 local npEditorActive = false
 local npEditorBoxes = {}
@@ -3671,12 +3701,297 @@ local isContinuousTesting = false
 local continuousTestTimer = nil
 
 ------------------------------------------------------------------------
+-- Unlock-mode nav bar + alignment grid.
+-- Nav chrome mirrors the quick control bar: flat backdrop, 1px border,
+-- gold hover edge, width-fit labels. The grid is a screen overlay drawn
+-- while unlocked; snapping rounds drag-stop offsets to the grid step.
+------------------------------------------------------------------------
+local NAV_COL = {
+    bg      = { 0.055, 0.065, 0.085, 0.97 },
+    sidebar = { 0.075, 0.09, 0.115, 1.0 },
+    track   = { 0.16, 0.19, 0.24, 1.0 },
+    accent  = { 1.00, 0.82, 0.00, 1.0 },
+    text    = { 0.92, 0.93, 0.95, 1.0 },
+    border  = { 0.35, 0.55, 0.35, 0.9 },
+}
+local NAV_BTN_GAP = 4
+local GRID_STEP = 32
+local GRID_MAJOR = 160
+
+local function navFlat(f, color, border)
+    f:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        tile = true, tileSize = 8, edgeSize = 1,
+        insets = { left = 1, right = 1, top = 1, bottom = 1 },
+    })
+    f:SetBackdropColor(color[1], color[2], color[3], color[4] or 1)
+    if border then
+        f:SetBackdropBorderColor(border[1], border[2], border[3], border[4] or 1)
+    end
+end
+
+local function fitNavWidth()
+    if not navBar then return end
+    -- Re-chain anchors so a hidden button leaves no gap, and size the bar
+    -- to the visible buttons only.
+    local w = 8
+    local prev = nil
+    for _, b in ipairs(navButtons) do
+        if b:IsShown() then
+            b:ClearAllPoints()
+            if prev then
+                b:SetPoint("LEFT", prev, "RIGHT", NAV_BTN_GAP, 0)
+            else
+                b:SetPoint("LEFT", navBar, "LEFT", 8, 0)
+            end
+            w = w + (b._w or 80) + (prev and NAV_BTN_GAP or 0)
+            prev = b
+        end
+    end
+    navBar:SetWidth(w + 8)
+end
+
+local function makeNavButton(h)
+    local b = CreateFrame("Button", nil, navBar, "BackdropTemplate")
+    navFlat(b, NAV_COL.sidebar, NAV_COL.track)
+    b:SetHeight(h)
+    local t = b:CreateFontString(nil, "OVERLAY")
+    t:SetFont(GameFontNormal:GetFont())
+    t:SetTextColor(NAV_COL.text[1], NAV_COL.text[2], NAV_COL.text[3], NAV_COL.text[4])
+    t:SetPoint("CENTER", 0, 0)
+    b:SetFontString(t)
+    local rawSetText = b.SetText
+    function b:SetText(s)
+        rawSetText(self, s)
+        local okW, tw = pcall(t.GetStringWidth, t)
+        if not okW or type(tw) ~= "number"
+            or (ZSBT.IsSafeNumber ~= nil and not ZSBT.IsSafeNumber(tw)) then
+            tw = 48 -- metric unreadable (secret): plain fallback width
+        end
+        b._w = math.max(44, math.ceil(tw) + 18)
+        b:SetWidth(b._w)
+        fitNavWidth()
+    end
+    b:HookScript("OnEnter", function(self) navFlat(self, NAV_COL.track, NAV_COL.accent) end)
+    b:HookScript("OnLeave", function(self) navFlat(self, NAV_COL.sidebar, NAV_COL.track) end)
+    return b
+end
+
+local function unlockPrefs()
+    return ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general or nil
+end
+
+local buildGridLines -- forward-declared: grid resize handler rebuilds
+
+local function ensureGridFrame()
+    if gridFrame then return gridFrame end
+    gridFrame = CreateFrame("Frame", "ZSBT_UnlockGrid", UIParent)
+    gridFrame:SetAllPoints(UIParent)
+    -- LOW keeps the grid under the config window and every other panel —
+    -- it's an alignment aid, not a topmost overlay.
+    gridFrame:SetFrameStrata("LOW")
+    gridFrame:SetFrameLevel(1)
+    gridFrame:EnableMouse(false)
+    -- Dim the world behind the grid so the lines stay readable.
+    local dim = gridFrame:CreateTexture(nil, "BACKGROUND", nil, -7)
+    dim:SetAllPoints(gridFrame)
+    dim:SetColorTexture(0, 0, 0, 0.38)
+    gridFrame._lines = {}
+    gridFrame:SetScript("OnSizeChanged", function(self)
+        if self:IsShown() then buildGridLines() end
+    end)
+    return gridFrame
+end
+
+-- Minor lines every GRID_STEP px out from screen center, brighter majors
+-- every GRID_MAJOR, accent axes on the center cross. Textures are pooled
+-- on the frame so re-showing never rebuilds them.
+buildGridLines = function()
+    local f = ensureGridFrame()
+    local w = UIParent:GetWidth() or 0
+    local h = UIParent:GetHeight() or 0
+    local li = 0
+    local function put(vert, off)
+        li = li + 1
+        local t = f._lines[li]
+        if not t then
+            t = f:CreateTexture(nil, "ARTWORK")
+            f._lines[li] = t
+        end
+        t:ClearAllPoints()
+        local major = (off % GRID_MAJOR) == 0
+        if vert then
+            t:SetSize(major and 2 or 1, h)
+            t:SetPoint("CENTER", f, "CENTER", off, 0)
+        else
+            t:SetSize(w, major and 2 or 1)
+            t:SetPoint("CENTER", f, "CENTER", 0, off)
+        end
+        if off == 0 then
+            t:SetColorTexture(NAV_COL.border[1], NAV_COL.border[2], NAV_COL.border[3], 0.7)
+        elseif major then
+            t:SetColorTexture(1, 1, 1, 0.32)
+        else
+            t:SetColorTexture(1, 1, 1, 0.14)
+        end
+        t:Show()
+    end
+    local hw = math.floor(w / 2 / GRID_STEP) * GRID_STEP
+    for off = -hw, hw, GRID_STEP do put(true, off) end
+    local hh = math.floor(h / 2 / GRID_STEP) * GRID_STEP
+    for off = -hh, hh, GRID_STEP do put(false, off) end
+    for i = li + 1, #f._lines do f._lines[i]:Hide() end
+end
+
+local function applyGridVisibility()
+    local g = unlockPrefs()
+    if g and g.gridShow == true and isUnlocked then
+        buildGridLines()
+        ensureGridFrame():Show()
+    elseif gridFrame then
+        gridFrame:Hide()
+    end
+end
+
+-- Round drag-stop offsets to the grid when snapping is on.
+local function snapOffsets(x, y)
+    local g = unlockPrefs()
+    if g and g.gridSnap == true then
+        x = math.floor(x / GRID_STEP + 0.5) * GRID_STEP
+        y = math.floor(y / GRID_STEP + 0.5) * GRID_STEP
+    end
+    return x, y
+end
+
+local navRefreshing = false
+
+local function navRefreshLabels()
+    if not navBar or navRefreshing then return end
+    navRefreshing = true
+    local g = unlockPrefs() or {}
+    -- The nameplate editor only matters once something is anchored to a
+    -- plate; hide its button otherwise. If the last anchored area is
+    -- switched away while the editor is open, close it too.
+    local anyNp = false
+    local areas = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.scrollAreas
+    for _, a in pairs(areas or {}) do
+        if ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(a) then anyNp = true break end
+    end
+    if not anyNp and npEditorActive and ZSBT.HideNameplateEditor then
+        ZSBT.HideNameplateEditor() -- re-enters here; the flag blocks it
+    end
+    for _, b in ipairs(navButtons) do
+        local k = b._key
+        if k == "np" then
+            b:SetShown(anyNp)
+            b:SetText(npEditorActive and L["Hide Nameplate Editor"] or L["Show Nameplate Editor"])
+        elseif k == "testAll" then
+            b:SetText(isContinuousTesting and L["Stop All Tests"] or L["Test All"])
+        elseif k == "grid" then
+            b:SetText(g.gridShow == true and L["Hide Grid"] or L["Show Grid"])
+        elseif k == "snap" then
+            b:SetText(g.gridSnap == true and L["Snap: On"] or L["Snap: Off"])
+        end
+    end
+    fitNavWidth()
+    navRefreshing = false
+end
+
+local function ensureNavBar()
+    if navBar then return navBar end
+    navBar = CreateFrame("Frame", "ZSBT_UnlockNav", UIParent, "BackdropTemplate")
+    navFlat(navBar, NAV_COL.bg, NAV_COL.border)
+    navBar:SetHeight(32)
+    navBar:SetPoint("TOP", UIParent, "TOP", 0, -64)
+    navBar:SetFrameStrata("FULLSCREEN_DIALOG")
+    navBar:SetFrameLevel(1150)
+
+    local prev = nil
+    local function addBtn(key, label, onclick)
+        local b = makeNavButton(22)
+        b._key = key
+        b:SetText(label)
+        if prev then
+            b:SetPoint("LEFT", prev, "RIGHT", NAV_BTN_GAP, 0)
+        else
+            b:SetPoint("LEFT", navBar, "LEFT", 8, 0)
+        end
+        b:SetScript("OnClick", onclick)
+        navButtons[#navButtons + 1] = b
+        prev = b
+        return b
+    end
+
+    addBtn("lock", L["Lock Scroll Areas"], function()
+        if ZSBT.HideScrollAreaFrames then
+            ZSBT.HideScrollAreaFrames()
+        end
+        local reg = LibStub and LibStub("AceConfigRegistry-3.0", true)
+        if reg and reg.NotifyChange then
+            reg:NotifyChange("ZSBT")
+        end
+    end)
+
+    addBtn("np", L["Show Nameplate Editor"], function()
+        if ZSBT.IsNameplateEditorOpen and ZSBT.IsNameplateEditorOpen() then
+            ZSBT.HideNameplateEditor()
+        elseif ZSBT.ShowNameplateEditor then
+            ZSBT.ShowNameplateEditor()
+        end
+    end)
+
+    addBtn("testSel", L["Test Selected"], function()
+        local n = ZSBT.GetSelectedScrollArea and ZSBT.GetSelectedScrollArea()
+        if n and ZSBT.TestScrollArea then
+            ZSBT.TestScrollArea(n)
+        end
+    end)
+
+    addBtn("testCrit", L["Test Crit"], function()
+        local sel = ZSBT.GetSelectedScrollArea and ZSBT.GetSelectedScrollArea()
+        if sel and ZSBT.TestScrollAreaCrit then
+            -- Selected area only: TestScrollAreaCrit fires each crit
+            -- class that resolves to it (routed confs included).
+            ZSBT.TestScrollAreaCrit(sel)
+        end
+    end)
+
+    addBtn("testAll", L["Test All"], function()
+        if ZSBT.IsContinuousTesting and ZSBT.IsContinuousTesting() then
+            ZSBT.StopContinuousTesting()
+        elseif ZSBT.StartContinuousTesting then
+            ZSBT.StartContinuousTesting()
+        end
+        navRefreshLabels()
+    end)
+
+    addBtn("grid", L["Show Grid"], function()
+        local g = unlockPrefs()
+        if not g then return end
+        g.gridShow = not (g.gridShow == true)
+        applyGridVisibility()
+        navRefreshLabels()
+    end)
+
+    addBtn("snap", L["Snap: Off"], function()
+        local g = unlockPrefs()
+        if not g then return end
+        g.gridSnap = not (g.gridSnap == true)
+        navRefreshLabels()
+    end)
+
+    fitNavWidth()
+    return navBar
+end
+
+------------------------------------------------------------------------
 -- Font Resolution
 --
 -- Scroll areas may override the global font. This is used by the test
 -- animation now and will be consumed by the runtime display engine later.
 ------------------------------------------------------------------------
-local function ResolveFontForArea(areaName)
+local function ResolveFontForArea(areaName, forNp)
     local profile = ZSBT.db and ZSBT.db.profile
     if not profile then
         return "Fonts\\FRIZQT__.TTF", 18, "OUTLINE", 1.0
@@ -3684,7 +3999,10 @@ local function ResolveFontForArea(areaName)
 
     local general = (profile.general and profile.general.font) or {}
     local area = (profile.scrollAreas and profile.scrollAreas[areaName]) or nil
-    local areaFont = area and area.font or nil
+    -- forNp: resolve the nameplate view's independent font (area.np.font)
+    -- instead of the screen settings' font.
+    local areaFont = (forNp and area and type(area.np) == "table" and area.np.font)
+        or (area and area.font) or nil
 
     local useGlobal = true
     if areaFont and areaFont.useGlobal == false then
@@ -3708,6 +4026,22 @@ local function ResolveFontForArea(areaName)
     local fontAlpha = tonumber(alphaVal) or 1.0
 
     return fontFace, fontSize, outlineFlag, fontAlpha
+end
+
+-- Test-view resolution: an np-anchored area previews through its
+-- nameplate settings (geometry/font/anim) anchored on the mock plate.
+-- gateOnCtx = only when the Settings-For context is "nameplate" (Test
+-- Selected/Crit follow the edited view); gateOnCtx = false previews the
+-- plate stream whenever the np editor is open (Test All). Returns the
+-- view to fire through plus the plate to anchor to (nil = screen).
+local function TestAreaView(area, gateOnCtx)
+    if npEditorActive and mockPlate and mockPlate:IsShown()
+        and ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area)
+        and (not gateOnCtx
+             or (ZSBT.GetNpEditContext and ZSBT.GetNpEditContext() == "nameplate")) then
+        return ZSBT.NpAreaView(area), mockPlate
+    end
+    return area, nil
 end
 
 
@@ -3915,6 +4249,36 @@ ZSBT.ApplyScrollAreaAnchor = ApplyAreaAnchor
 -- Feature A: Unlock/Lock Mode
 ------------------------------------------------------------------------
 
+-- Diffuse gold glow for the selected area: concentric soft rings with a
+-- faint fill, plus a slow alpha pulse. Plain textures/backdrops so it
+-- renders on every client — no glow-library assets needed.
+local function CreateSelGlow(parent)
+    local g = CreateFrame("Frame", nil, parent)
+    g:SetAllPoints(parent)
+    g:SetFrameLevel(parent:GetFrameLevel() + 8)
+    for i = 1, 4 do
+        local pad = i * 2
+        local r = CreateFrame("Frame", nil, g, "BackdropTemplate")
+        r:SetPoint("TOPLEFT", -pad, pad)
+        r:SetPoint("BOTTOMRIGHT", pad, -pad)
+        r:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            edgeSize = 2,
+        })
+        r:SetBackdropColor(1, 0.82, 0, 0.02)
+        r:SetBackdropBorderColor(1, 0.82, 0, 0.46 - i * 0.09)
+    end
+    g.pulse = g:CreateAnimationGroup()
+    g.pulse:SetLooping("BOUNCE")
+    local a = g.pulse:CreateAnimation("Alpha")
+    a:SetFromAlpha(0.6)
+    a:SetToAlpha(1.0)
+    a:SetDuration(0.7)
+    g:Hide()
+    return g
+end
+
 ------------------------------------------------------------------------
 -- CreateAreaFrame: Build a single visualization frame for one scroll area
 -- @param areaName  (string) Name of the scroll area
@@ -3961,6 +4325,16 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
     offsetLabel:SetText(string.format(L["X: %d  Y: %d"], areaData.xOffset, areaData.yOffset))
     frame.offsetLabel = offsetLabel
 
+    -- Selected marker: gold tag above the frame, shown by
+    -- UpdateSelectedAreaVisual when the options panel selection matches.
+    local selTag = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    selTag:SetPoint("BOTTOM", frame, "TOP", 0, 4)
+    selTag:SetTextColor(1.0, 0.82, 0.0, 1)
+    selTag:SetText(L["▼ Selected"])
+    selTag:Hide()
+    frame.selTag = selTag
+    frame.selGlow = CreateSelGlow(frame)
+
     -- Make the frame draggable
     frame:SetMovable(true)
     if frame.SetResizable then
@@ -3984,7 +4358,8 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
 
     frame:SetScript("OnMouseDown", function(self)
         if ZSBT and ZSBT.SetSelectedScrollArea and self and self.areaName then
-            ZSBT.SetSelectedScrollArea(self.areaName)
+            -- Screen frame edits the screen (fallback) settings view.
+            ZSBT.SetSelectedScrollArea(self.areaName, "screen")
         end
     end)
 
@@ -4003,6 +4378,8 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
 
         local newXOffset = math.floor(frameX - centerX + 0.5)
         local newYOffset = math.floor(frameY - centerY + 0.5)
+
+        newXOffset, newYOffset = snapOffsets(newXOffset, newYOffset)
 
         -- Clamp to slider range
         newXOffset = math.max(ZSBT.SCROLL_OFFSET_MIN,
@@ -4045,6 +4422,13 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
 
     grip:SetScript("OnMouseDown", function(_, button)
         if button ~= "LeftButton" then return end
+        -- Pin TOPLEFT before sizing: the frame's CENTER anchor would fight
+        -- StartSizing's own pin and inflate the frame on every click.
+        local l, b = frame:GetLeft(), frame:GetBottom()
+        if l and b then
+            frame:ClearAllPoints()
+            frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, b)
+        end
         frame:StartSizing("BOTTOMRIGHT")
     end)
     grip:SetScript("OnMouseUp", function(_, button)
@@ -4066,6 +4450,24 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
         if area then
             area.width = w
             area.height = h
+            -- Sizing grew the rect from TOPLEFT — recompute the CENTER
+            -- offset so the area doesn't drift on the next refresh.
+            local cx = UIParent:GetWidth() / 2
+            local cy = UIParent:GetHeight() / 2
+            local fx = (frame:GetLeft() or cx) + w / 2
+            local fy = (frame:GetBottom() or cy) + h / 2
+            local nx = math.floor(fx - cx + 0.5)
+            local ny = math.floor(fy - cy + 0.5)
+            nx, ny = snapOffsets(nx, ny)
+            nx = math.max(ZSBT.SCROLL_OFFSET_MIN, math.min(ZSBT.SCROLL_OFFSET_MAX, nx))
+            ny = math.max(ZSBT.SCROLL_OFFSET_MIN, math.min(ZSBT.SCROLL_OFFSET_MAX, ny))
+            area.xOffset = nx
+            area.yOffset = ny
+            frame:ClearAllPoints()
+            frame:SetPoint("CENTER", UIParent, "CENTER", nx, ny)
+            if frame.offsetLabel then
+                frame.offsetLabel:SetText(string.format(L["X: %d  Y: %d"], nx, ny))
+            end
         end
         LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
     end)
@@ -4084,9 +4486,6 @@ end
 -- set the offset from the attach edge and resize from the corner grip.
 -- Everything is drawn with plain textures so it renders on every client.
 ------------------------------------------------------------------------
-local npEditor = nil
-local npShellWasOpen = false
-
 local function Outline(frame, r, g, b, fillA, edge)
     edge = edge or 2
     local bg = frame:CreateTexture(nil, "BACKGROUND")
@@ -4123,6 +4522,10 @@ end
 
 local function CreateMockNameplate()
     local w, h = LivePlateSize()
+    -- Live plate frames are much taller than their visible chrome (the
+    -- hitbox includes dead space); clamp the mock so the drawn bounds
+    -- look like an actual nameplate.
+    h = math.min(h, 40)
     local f = CreateFrame("Frame", nil, UIParent)
     f:SetSize(w, h)
     f:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -4199,16 +4602,6 @@ local function PickNpAttach(box, plate)
     return "over"
 end
 
--- Grip corner per attach edge (the free corner) + texture flip so the
--- grabber art points outward.
-local NP_GRIP = {
-    above = { "TOPRIGHT", -2, -2, 0, 1, 1, 0 },
-    below = { "BOTTOMRIGHT", -2, 2, 0, 1, 0, 1 },
-    left  = { "TOPLEFT", 2, -2, 1, 0, 1, 0 },
-    right = { "TOPRIGHT", -2, -2, 0, 1, 1, 0 },
-    over  = { "BOTTOMRIGHT", -2, 2, 0, 1, 0, 1 },
-}
-
 local NP_ATTACH_LABEL = {
     above = "Above plate", below = "Below plate", over = "Overlapping plate",
     left = "Left of plate", right = "Right of plate",
@@ -4223,12 +4616,6 @@ local function LayoutNpBox(box)
     box:ClearAllPoints()
     box:SetSize(w, h)
     box:SetPoint(bp, mockPlate, pp, x, y)
-    if box.grip then
-        local g = NP_GRIP[view.npAnchor] or NP_GRIP.above
-        box.grip:ClearAllPoints()
-        box.grip:SetPoint(g[1], box, g[1], g[2], g[3])
-        box.grip.tex:SetTexCoord(g[4], g[5], g[6], g[7])
-    end
     if box.info then
         box.info:SetText(string.format("%s\nX %d  Y %d   %d x %d",
             L[NP_ATTACH_LABEL[view.npAnchor] or "Above plate"],
@@ -4238,28 +4625,48 @@ end
 
 local function MakeNpEditorBox(areaName, colorIdx)
     local c = AREA_COLORS[((colorIdx - 1) % #AREA_COLORS) + 1]
-    local box = CreateFrame("Frame", nil, UIParent)
+    -- Same chrome as the screen-area frames: translucent color fill +
+    -- rounded tooltip border, name centered, info under it.
+    local box = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
     box:SetSize(140, 160)
     box:SetFrameStrata("FULLSCREEN_DIALOG")
     box:SetFrameLevel(1020 + colorIdx * 5)
     box:SetClampedToScreen(true)
-    Outline(box, c.r, c.g, c.b, 0.28, 2)
+    box:SetBackdrop({
+        bgFile   = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        edgeSize = 16,
+        insets   = { left = 16, right = 16, top = 16, bottom = 16 },
+    })
+    box:SetBackdropColor(c.r, c.g, c.b, c.a)
+    box:SetBackdropBorderColor(c.r, c.g, c.b, BORDER_ALPHA)
     box.areaName = areaName
 
-    local label = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    label:SetPoint("TOP", box, "TOP", 0, -6)
-    label:SetText(areaName)
-    label:SetTextColor(1, 1, 1, 1)
-    local info = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info:SetPoint("TOP", label, "BOTTOM", 0, -2)
-    info:SetTextColor(0.85, 0.85, 0.85, 1)
+    local label = box:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    label:SetPoint("CENTER", box, "CENTER", 0, 0)
+    label:SetText(areaName .. "\n|cFFAAAAAA" .. L["(nameplate)"] .. "|r")
+    label:SetTextColor(1, 1, 1, 0.9)
+    local info = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    info:SetPoint("TOP", label, "BOTTOM", 0, -4)
+    info:SetTextColor(0.8, 0.8, 0.8, 0.8)
     box.info = info
+
+    local selTag = box:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    selTag:SetPoint("BOTTOM", box, "TOP", 0, 4)
+    selTag:SetTextColor(1.0, 0.82, 0.0, 1)
+    selTag:SetText(L["▼ Selected"])
+    selTag:Hide()
+    box.selTag = selTag
+    box.selGlow = CreateSelGlow(box)
 
     box:SetMovable(true)
     box:EnableMouse(true)
     box:RegisterForDrag("LeftButton")
     box:SetScript("OnMouseDown", function(self)
-        if ZSBT.SetSelectedScrollArea then ZSBT.SetSelectedScrollArea(self.areaName) end
+        if ZSBT.SetSelectedScrollArea then
+            -- Nameplate box edits the nameplate settings view.
+            ZSBT.SetSelectedScrollArea(self.areaName, "nameplate")
+        end
     end)
     box:SetScript("OnDragStart", function(self) self:StartMoving() end)
     box:SetScript("OnDragStop", function(self)
@@ -4278,13 +4685,15 @@ local function MakeNpEditorBox(areaName, colorIdx)
         LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
     end)
 
-    -- Resize grip on the box's FREE corner (the edge opposite the one
-    -- pinned to the plate). Custom cursor-tracked sizing: the pinned edge
-    -- stays put and the size is written live, so nothing snaps back.
-    local grip = CreateFrame("Frame", nil, box)
+    -- Resize grip bottom-right, same as the screen-area frames. Button so
+    -- the click can't also start the box's drag; delta-tracked sizing
+    -- keeps the edge pinned to the plate from moving.
+    local grip = CreateFrame("Button", nil, box)
     grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -2, 2)
     grip:SetFrameLevel(box:GetFrameLevel() + 3)
     grip:EnableMouse(true)
+    grip:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
     local gtex = grip:CreateTexture(nil, "OVERLAY")
     gtex:SetAllPoints(grip)
     gtex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
@@ -4297,21 +4706,26 @@ local function MakeNpEditorBox(areaName, colorIdx)
         local area = ZSBT.db.profile.scrollAreas[box.areaName]
         if not area then return end
         local np = ZSBT.EnsureAreaNp(area)
-        local _, _, bp = ZSBT.NameplateAnchorLayout(ZSBT.NpAreaView(area), mockPlate)
-        local ax, ay = EdgePos(box, bp)
         np.npMatchWidth = false
+        -- Delta-based sizing from the fixed bottom-right grip: pull right
+        -- = wider, pull down = taller. The pinned edge is re-anchored by
+        -- LayoutNpBox each tick, so absolute cursor math can't measure
+        -- the free dimension — deltas can. Center-pinned boxes grow
+        -- symmetric, so the delta doubles.
+        local sc = box:GetEffectiveScale() or 1
+        local cx0, cy0 = GetCursorPosition()
+        cx0, cy0 = cx0 / sc, cy0 / sc
+        local w0 = box:GetWidth() or 100
+        local h0 = box:GetHeight() or 100
+        local _, _, bp = ZSBT.NameplateAnchorLayout(ZSBT.NpAreaView(area), mockPlate)
+        local sym = (bp == "CENTER") and 2 or 1
         grip:SetScript("OnUpdate", function()
             local cx, cy = GetCursorPosition()
-            local sc = box:GetEffectiveScale() or 1
             cx, cy = cx / sc, cy / sc
-            local w, h
-            if bp == "BOTTOM" then w, h = 2 * math.abs(cx - ax), cy - ay
-            elseif bp == "TOP" then w, h = 2 * math.abs(cx - ax), ay - cy
-            elseif bp == "RIGHT" then w, h = ax - cx, 2 * math.abs(cy - ay)
-            elseif bp == "LEFT" then w, h = cx - ax, 2 * math.abs(cy - ay)
-            else w, h = 2 * math.abs(cx - ax), 2 * math.abs(cy - ay) end
-            np.width = math.floor(math.max(30, math.min(800, w)) + 0.5)
-            np.height = math.floor(math.max(30, math.min(800, h)) + 0.5)
+            np.width = math.floor(math.max(30, math.min(800,
+                w0 + (cx - cx0) * sym)) + 0.5)
+            np.height = math.floor(math.max(30, math.min(800,
+                h0 + (cy0 - cy) * sym)) + 0.5)
             LayoutNpBox(box)
         end)
     end)
@@ -4322,30 +4736,43 @@ local function MakeNpEditorBox(areaName, colorIdx)
     return box
 end
 
-local function BuildNpToolbar()
-    local t = CreateFrame("Frame", nil, UIParent)
-    t:SetSize(460, 78)
-    t:SetPoint("TOP", UIParent, "TOP", 0, -90)
-    t:SetFrameStrata("FULLSCREEN_DIALOG")
-    t:SetFrameLevel(1100)
-    Outline(t, 0.35, 0.35, 0.40, 0.92, 1)
-    t._bg:SetColorTexture(0.06, 0.07, 0.09, 0.94)
-    local title = t:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOP", t, "TOP", 0, -8)
-    title:SetText(L["Nameplate Layout Editor"])
-    local hint = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hint:SetPoint("TOP", title, "BOTTOM", 0, -4)
-    hint:SetText(L["Drag the plate to move the preview. Drag a box anywhere around the plate; drag its corner grip to resize."])
-    local done = CreateFrame("Button", nil, t, "UIPanelButtonTemplate")
-    done:SetSize(110, 22)
-    done:SetPoint("BOTTOM", t, "BOTTOM", 0, 8)
-    done:SetText(L["Done"])
-    done:SetScript("OnClick", function() ZSBT.HideNameplateEditor() end)
-    t.empty = t:CreateFontString(nil, "OVERLAY", "GameFontRedSmall")
-    t.empty:SetPoint("TOP", t, "BOTTOM", 0, -4)
-    t.empty:SetText(L["No scroll areas are anchored to nameplates. Set an area's Anchor to Target nameplate first."])
-    t.empty:Hide()
-    return t
+-- Keep the gold "▼ Selected" tags in sync with the options selection —
+-- covers both screen frames and nameplate-editor boxes.
+local function SetSelGlowVisible(g, on)
+    if not g then return end
+    if on then
+        g:Show()
+        if g.pulse then g.pulse:Play() end
+    else
+        if g.pulse then g.pulse:Stop() end
+        g:Hide()
+    end
+end
+
+-- Which editor view the selected np-anchored area is being edited in:
+-- the glow/tag belong on that representation only, never both.
+local function SelViewIsNameplate(name)
+    local area = ZSBT.db and ZSBT.db.profile
+        and ZSBT.db.profile.scrollAreas and ZSBT.db.profile.scrollAreas[name]
+    if not (ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area)) then return false end
+    local ctx = ZSBT.GetNpEditContext and ZSBT.GetNpEditContext()
+    return ctx ~= "screen"
+end
+
+function ZSBT.UpdateSelectedAreaVisual()
+    local sel = ZSBT.GetSelectedScrollArea and ZSBT.GetSelectedScrollArea()
+    for name, f in pairs(activeFrames) do
+        -- Screen frame glows when selected AND the edited view is screen
+        -- (non-anchored areas always edit the screen view).
+        local on = (name == sel) and not SelViewIsNameplate(name)
+        if f.selTag then f.selTag:SetShown(on) end
+        SetSelGlowVisible(f.selGlow, on)
+    end
+    for name, b in pairs(npEditorBoxes) do
+        local on = (name == sel) and SelViewIsNameplate(name)
+        if b.selTag then b.selTag:SetShown(on) end
+        SetSelGlowVisible(b.selGlow, on)
+    end
 end
 
 function ZSBT.RefreshNameplateEditor()
@@ -4355,24 +4782,12 @@ end
 
 function ZSBT.ShowNameplateEditor()
     ZSBT.HideNameplateEditor()
-    if ZSBT.HideScrollAreaFrames then ZSBT.HideScrollAreaFrames() end
     local areas = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.scrollAreas
     if not areas then return end
     npEditorActive = true
 
-    -- Step the config window aside so the preview is unobstructed; it
-    -- comes back when the editor closes.
-    local shell = ZSBT.ConfigShell
-    npShellWasOpen = false
-    if shell and shell.IsShown and shell:IsShown() and shell.Toggle then
-        npShellWasOpen = true
-        shell:Toggle()
-    end
-
     mockPlate = CreateMockNameplate()
     mockPlate:Show()
-    npEditor = npEditor or BuildNpToolbar()
-    npEditor:Show()
 
     local names = {}
     for areaName, areaData in pairs(areas) do
@@ -4388,28 +4803,26 @@ function ZSBT.ShowNameplateEditor()
         LayoutNpBox(box)
         box:Show()
     end
-    npEditor.empty:SetShown(#names == 0)
+    if #names == 0 then
+        Addon:Print(L["No scroll areas are anchored to nameplates. Set an area's Anchor to Target nameplate first."])
+    end
+    navRefreshLabels()
+    ZSBT.UpdateSelectedAreaVisual()
 end
 
 function ZSBT.HideNameplateEditor()
-    local wasActive = npEditorActive
     npEditorActive = false
     for _, box in pairs(npEditorBoxes) do
         box:Hide()
         box:SetParent(recyclingBin)
     end
     wipe(npEditorBoxes)
-    if npEditor then npEditor:Hide() end
     if mockPlate then
         mockPlate:Hide()
         mockPlate:SetParent(recyclingBin)
         mockPlate = nil
     end
-    if wasActive and npShellWasOpen then
-        npShellWasOpen = false
-        local shell = ZSBT.ConfigShell
-        if shell and shell.Open then shell:Open() end
-    end
+    navRefreshLabels()
 end
 
 function ZSBT.IsNameplateEditorOpen()
@@ -4436,26 +4849,12 @@ function ZSBT.ShowScrollAreaFrames()
         activeFrames[areaName] = frame
     end
 
-	if not lockButton then
-		lockButton = CreateFrame("Button", "ZSBT_LockScrollAreasButton", UIParent, "UIPanelButtonTemplate")
-		lockButton:SetSize(160, 28)
-		lockButton:SetText(L["Lock Scroll Areas"])
-		lockButton:SetPoint("TOP", UIParent, "TOP", 0, -120)
-		lockButton:SetFrameStrata("FULLSCREEN_DIALOG")
-		lockButton:SetFrameLevel(1100)
-		lockButton:SetScript("OnClick", function()
-			if ZSBT and ZSBT.HideScrollAreaFrames then
-				ZSBT.HideScrollAreaFrames()
-			end
-			local reg = LibStub and LibStub("AceConfigRegistry-3.0", true)
-			if reg and reg.NotifyChange then
-				reg:NotifyChange("ZSBT")
-			end
-		end)
-	end
-	lockButton:Show()
-
     isUnlocked = true
+    ensureNavBar()
+    navRefreshLabels()
+    navBar:Show()
+    applyGridVisibility()
+    ZSBT.UpdateSelectedAreaVisual()
     Addon:Print(L["Scroll areas unlocked. Drag to reposition."])
 end
 
@@ -4500,6 +4899,8 @@ end
 ------------------------------------------------------------------------
 function ZSBT.UpdateScrollAreaFrames()
     if ZSBT.RefreshNameplateEditor then ZSBT.RefreshNameplateEditor() end
+    -- Anchor-mode changes also gate the nameplate-editor nav button.
+    if navBar then navRefreshLabels() end
     if not isUnlocked or not ZSBT.db or not ZSBT.db.profile then
         return
     end
@@ -4534,8 +4935,14 @@ function ZSBT.HideScrollAreaFrames()
         ZSBT._areaVizTicker = nil
     end
 
-	if lockButton then
-		lockButton:Hide()
+	if navBar then
+		navBar:Hide()
+	end
+	if gridFrame then
+		gridFrame:Hide()
+	end
+	if ZSBT.HideNameplateEditor then
+		ZSBT.HideNameplateEditor()
 	end
     for areaName, frame in pairs(activeFrames) do
         frame:Hide()
@@ -4557,219 +4964,68 @@ end
 ------------------------------------------------------------------------
 -- Feature B: Test Animation
 ------------------------------------------------------------------------
-
-------------------------------------------------------------------------
--- TestScrollArea: Fire 3 dummy text numbers into the named scroll area.
--- Uses a 0.3s delay between each. Text uses the area's animation style,
--- direction, and alignment settings from the current profile.
--- Only works when scroll areas are unlocked.
---
--- @param areaName (string) Name of scroll area to test
-------------------------------------------------------------------------
-function ZSBT.TestScrollArea(areaName)
-    if not areaName then
-        Addon:Print(L["No scroll area selected for test."])
-        return
-    end
-
-    -- Require scroll areas to be unlocked
-    if not isUnlocked then
-        Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
-        return
-    end
-
-    local area = ZSBT.db and ZSBT.db.profile
-                  and ZSBT.db.profile.scrollAreas
-                  and ZSBT.db.profile.scrollAreas[areaName]
-    if not area then
-        Addon:Print(L["Scroll area '"] .. areaName .. L["' not found."])
-        return
-    end
-
-    local fontFace, fontSize, outlineFlag, fontAlpha = ResolveFontForArea(areaName)
-
-    -- Determine alignment anchor point
-    local alignmentMap = {
-        ["Left"]   = "LEFT",
-        ["Center"] = "CENTER",
-        ["Right"]  = "RIGHT",
-    }
-    local anchorH = alignmentMap[area.alignment] or "CENTER"
-
-    -- Determine scroll direction multiplier (Up = positive Y, Down = negative)
-    local dirMult = (area.direction == "Down") and -1 or 1
-
-    -- Animation duration base (modified by animSpeed)
-    local baseDuration = 2.0   -- seconds for full scroll
-    local duration = baseDuration / (area.animSpeed or 1.0)
-
-    -- Mock event templates (same variety as continuous test)
-    local mockEvents = {
-        L["Fireball 1523"],
-        L["Pyroblast 2841"],
-        L["Heal +842"],
-    }
-
-    for i, text in ipairs(mockEvents) do
-        -- Use C_Timer.After for staggered firing (0.0, 0.3, 0.6 seconds)
-        C_Timer.After((i - 1) * 0.3, function()
-            local color = {r = 1, g = 0.25, b = 0.25}
-            ZSBT.FireTestText(text, area, fontFace, fontSize, outlineFlag,
-                              fontAlpha, anchorH, dirMult, duration, color)
-        end)
-    end
-end
-
 -- Forward declaration: BuildCritMeta is defined after TestScrollAreaCrit
--- but called inside it (click-time, so the upvalue is already bound).
+-- but called inside it and the routed test sampler (click-time, so the
+-- upvalue is already bound).
 local BuildCritMeta
 
-------------------------------------------------------------------------
--- TestScrollAreaCrit: Fire crit test events into the named scroll area.
--- Uses the crit font settings for the "Pow" sticky animation.
-------------------------------------------------------------------------
-function ZSBT.TestScrollAreaCrit(areaName)
-    if not areaName then
-        Addon:Print(L["No scroll area selected for crit test."])
-        return
-    end
-
-    if not isUnlocked then
-        Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
-        return
-    end
-
-    local area = ZSBT.db and ZSBT.db.profile
-                  and ZSBT.db.profile.scrollAreas
-                  and ZSBT.db.profile.scrollAreas[areaName]
-    if not area then
-        Addon:Print(L["Scroll area '"] .. areaName .. L["' not found."])
-        return
-    end
-
-    local fontFace, fontSize, outlineFlag, fontAlpha = ResolveFontForArea(areaName)
-    local anchorH = ({["Left"] = "LEFT", ["Center"] = "CENTER", ["Right"] = "RIGHT"})[area.alignment] or "CENTER"
-    local dirMult = (area.direction == "Down") and -1 or 1
-    local duration = 2.0 / (area.animSpeed or 1.0)
-
-    -- Resolve crit settings through the same helpers the real emit path
-    -- uses: stream-aware font/anim resolution plus the configured sticky,
-    -- jiggle and routing flags (Core/Outgoing_Probe). The test must
-    -- exercise the same animation handler combat crits get.
-    local profile = ZSBT.db and ZSBT.db.profile
-    local forceInline = profile and profile.general and profile.general.forceCritsInline == true
-    local critMeta = BuildCritMeta("outgoing")
-    local oc = profile and profile.outgoing and profile.outgoing.crits
-    if (not forceInline) and oc and oc.enabled == true and type(oc.scrollArea) == "string" and oc.scrollArea ~= "" then
-        critMeta.critRouted = true
-    end
-    if oc and oc.sticky ~= false then
-        critMeta.stickyCrit = true
-        critMeta.stickyJiggle = (oc.stickyJiggle ~= false)
-        critMeta.stickyScale = 1.12
-        critMeta.stickyDurationMult = 1.25
-    end
-    if forceInline then
-        -- Mirrors Display_Decide: inline crits ride the scroll path and
-        -- lose the sticky flag (stickyScale stays, same as the real path).
-        critMeta.critAnim = "Area"
-        critMeta.stickyCrit = nil
-        critMeta.stickyJiggle = nil
-    end
-
-    local mockCrits = {
-        { text = "*4,271*", color = {r = 1, g = 0.85, b = 0} },
-        { text = "*7,892*", color = {r = 1, g = 0.1, b = 0.1} },
-        { text = "*+2,150*", color = {r = 0.1, g = 1, b = 0.1} },
-    }
-
-    for i, mock in ipairs(mockCrits) do
-        C_Timer.After((i - 1) * 0.8, function()
-            ZSBT.FireTestText(mock.text, area, fontFace, fontSize, outlineFlag,
-                              fontAlpha, anchorH, dirMult, duration, mock.color, critMeta)
-        end)
-    end
+-- School-theme cycler for crit tests: persists across clicks so each
+-- successive crit sample rotates the motif — a single queued crit would
+-- otherwise re-roll fire on every press. Damage buckets only; heal
+-- buckets have no auto-school mode.
+local testCritSchoolIdx = 0
+local TEST_SCHOOL_CYCLE = { 4, 8, 16, 32, 64 }  -- fire, nature, frost, shadow, arcane
+local function NextTestSchoolMask()
+    testCritSchoolIdx = testCritSchoolIdx + 1
+    return TEST_SCHOOL_CYCLE[((testCritSchoolIdx - 1) % #TEST_SCHOOL_CYCLE) + 1]
 end
 
-BuildCritMeta = function(stream)
-	local critMeta = { isCrit = true }
-	if type(stream) == "string" and stream ~= "" then
-		critMeta.stream = stream
-	end
-	local profile = ZSBT.db and ZSBT.db.profile
-	local general = profile and profile.general
-	local masterFont = (general and general.font) or {}
+-- Test text must read exactly like live events: amounts go through
+-- FormatDisplayAmount (general.numberFormat), outgoing lines append
+-- the spell name AFTER the amount only when showSpellNames is on,
+-- incoming lines never carry names, pet damage labels via the
+-- aggregation mode, pet-in damage takes a "-" sign and pet heals "+".
+local function TestFmtAmount(n)
+    if ZSBT.FormatDisplayAmount then
+        local t = ZSBT.FormatDisplayAmount(n)
+        if type(t) == "string" then return t end
+    end
+    return tostring(math.floor(n + 0.5))
+end
 
-	local critConf = general and general.critFont or nil
-	local globalCrit = general and general.critFont or nil
-	if stream == "incoming" and profile and type(profile.incoming) == "table" then
-		local ic = profile.incoming.critFont
-		if type(ic) == "table" and ic.enabled == true then
-			critConf = ic
-		end
-	elseif stream == "outgoing" and profile and type(profile.outgoing) == "table" then
-		local oc = profile.outgoing.critFont
-		if type(oc) == "table" and oc.enabled == true then
-			critConf = oc
-		end
-	end
+local function TestNamedAmount(n, spellName)
+    local t = TestFmtAmount(n)
+    local namesOn = ZSBT.db and ZSBT.db.profile
+        and ZSBT.db.profile.outgoing
+        and ZSBT.db.profile.outgoing.showSpellNames == true
+    if namesOn and spellName then
+        t = t .. " " .. spellName
+    end
+    return t
+end
 
-	if critConf then
-		local faceKey = critConf.face or masterFont.face or L["Friz Quadrata TT"]
-		local LSM = LibStub("LibSharedMedia-3.0", true)
-		if LSM and faceKey then
-			local fetched = LSM:Fetch("font", faceKey)
-			if fetched then critMeta.critFace = fetched end
-		end
-		if critConf.useScale == true then
-			critMeta.critSize = nil
-		else
-			critMeta.critSize = tonumber(critConf.size) or 28
-		end
-		local outKey = critConf.outline or "Thick"
-		critMeta.critOutline = ZSBT.OUTLINE_STYLES and ZSBT.OUTLINE_STYLES[outKey] or "THICKOUTLINE"
-		critMeta.critScale = tonumber(critConf.scale) or 1.5
-		critMeta.critAnim = critConf.anim
-		if critMeta.critAnim == "Glow" then
-			critMeta.critAnim = "Pow"
-		end
-		local mode = critMeta.critAnim
-		local fx
-		if mode == "Shockwave" then
-			fx = tonumber(critConf.shockwaveIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.shockwaveIntensity) end
-		elseif mode == "Ignite" then
-			fx = tonumber(critConf.igniteIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.igniteIntensity) end
-		elseif mode == "Chromatic" then
-			fx = tonumber(critConf.chromaticIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.chromaticIntensity) end
-		elseif mode == "Stomp" then
-			fx = tonumber(critConf.stompIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.stompIntensity) end
-		elseif mode == "ScreenPunch" then
-			fx = tonumber(critConf.screenPunchIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.screenPunchIntensity) end
-		elseif mode == "Shatter" then
-			fx = tonumber(critConf.shatterIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.shatterIntensity) end
-		elseif mode == "Afterimage" then
-			fx = tonumber(critConf.afterimageIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.afterimageIntensity) end
-		elseif mode == "Rumble" then
-			fx = tonumber(critConf.rumbleIntensity)
-			if fx == nil then fx = globalCrit and tonumber(globalCrit.rumbleIntensity) end
-		end
-		if fx == nil then fx = 1.0 end
-		critMeta.critFxIntensity = fx
-	else
-		critMeta.critSize = 28
-		critMeta.critOutline = "THICKOUTLINE"
-		critMeta.critScale = 1.5
-		critMeta.critAnim = "Pow"
-	end
+local function TestPetPrefix()
+    local pets = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.pets
+    local aggMode = (pets and pets.aggregation) or "Generic"
+    if type(aggMode) ~= "string" then aggMode = "Generic" end
+    if aggMode:find("Spell") then
+        return L["Firebolt"] or "Firebolt"
+    elseif aggMode:find("Generic") then
+        return L["Pet"] or "Pet"
+    elseif aggMode:find("None") then
+        return ""
+    elseif aggMode:find("Attempt") then
+        local ok, name = pcall(UnitName, "pet")
+        if ok and type(name) == "string" and name ~= "" then return name end
+        return L["Pet"] or "Pet"
+    end
+    return L["Pet"] or "Pet"
+end
 
-	return critMeta
+local function TestPetAmount(n)
+    local p = TestPetPrefix()
+    if p == "" then return TestFmtAmount(n) end
+    return p .. " " .. TestFmtAmount(n)
 end
 
 -- Mirror the real incoming emit path (Core/Incoming_Probe): resolve the
@@ -4806,6 +5062,359 @@ local function ApplyResolvedCritMeta(critMeta, resolved, conf)
 	end
 end
 
+-- Heal-crit extras that live on the critHealing bucket (both probes):
+-- incoming heal crits ride the scroll path unless the bucket's critFont
+-- picks an explicit anim; either stream gets the sparkle impact FX when
+-- it's selected.
+local function ApplyHealCritMeta(meta, stream)
+	local prof = ZSBT.db and ZSBT.db.profile
+	local side = (stream == "incoming") and (prof and prof.incoming) or (prof and prof.outgoing)
+	local ch = type(side) == "table" and side.critHealing or nil
+	if stream == "incoming" then
+		local cf = type(ch) == "table" and ch.critFont or nil
+		meta.critAnim = (type(cf) == "table" and cf.anim) or "Area"
+		meta.critAnimExplicit = (type(cf) == "table" and cf.anim ~= nil)
+		meta.critScale = (type(cf) == "table" and tonumber(cf.scale)) or 1.2
+	end
+	if type(ch) == "table" and ch.impactFx == true and ch.impactFxStyle == "sparkle" then
+		meta.sparkle = true
+	end
+end
+
+------------------------------------------------------------------------
+-- TestScrollArea: Fire 3 dummy text numbers into the named scroll area.
+-- Uses a 0.3s delay between each. Text uses the area's animation style,
+-- direction, and alignment settings from the current profile.
+-- Only works when scroll areas are unlocked.
+--
+-- @param areaName (string) Name of scroll area to test
+------------------------------------------------------------------------
+function ZSBT.TestScrollArea(areaName)
+    if not areaName then
+        Addon:Print(L["No scroll area selected for test."])
+        return
+    end
+
+    -- Require scroll areas to be unlocked
+    if not isUnlocked then
+        Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
+        return
+    end
+
+    local area = ZSBT.db and ZSBT.db.profile
+                  and ZSBT.db.profile.scrollAreas
+                  and ZSBT.db.profile.scrollAreas[areaName]
+    if not area then
+        Addon:Print(L["Scroll area '"] .. areaName .. L["' not found."])
+        return
+    end
+
+    -- Nameplate view: when the selected area is being edited on plates,
+    -- the test fires through the np settings and lands on the mock plate.
+    local viewArea, testPlate = TestAreaView(area, true)
+    local fontFace, fontSize, outlineFlag, fontAlpha =
+        ResolveFontForArea(areaName, testPlate ~= nil)
+
+    -- Determine alignment anchor point
+    local alignmentMap = {
+        ["Left"]   = "LEFT",
+        ["Center"] = "CENTER",
+        ["Right"]  = "RIGHT",
+    }
+    local anchorH = alignmentMap[viewArea.alignment] or "CENTER"
+
+    -- Determine scroll direction multiplier (Up = positive Y, Down = negative)
+    local dirMult = (viewArea.direction == "Down") and -1 or 1
+
+    -- Animation duration base (modified by animSpeed)
+    local baseDuration = 2.0   -- seconds for full scroll
+    local duration = baseDuration / (viewArea.animSpeed or 1.0)
+
+    -- Sample the event kinds this area is actually configured to
+    -- receive (routing-driven; see GetAreaTestEvents).
+    local evts = ZSBT.GetAreaTestEvents and ZSBT.GetAreaTestEvents(areaName)
+        or { { text = L["Fireball 1523"], color = {r = 1, g = 0.25, b = 0.25} } }
+
+    for i, e in ipairs(evts) do
+        -- Use C_Timer.After for staggered firing (0.0, 0.3, 0.6 seconds)
+        C_Timer.After((i - 1) * 0.3, function()
+            local meta = nil
+            if e.crit and BuildCritMeta then
+                meta = BuildCritMeta(
+                    (e.kind == "pet" or e.kind == "pet_in_damage") and nil
+                        or (e.stream or "outgoing"),
+                    e.kind)
+                local sc = e.stickyConf
+                if sc and sc.sticky ~= false then
+                    meta.stickyCrit = true
+                    meta.stickyJiggle = (sc.stickyJiggle ~= false)
+                    meta.stickyScale = 1.12
+                    meta.stickyDurationMult = 1.25
+                end
+                if e.kind == "heal" then ApplyHealCritMeta(meta, e.stream) end
+                if e.school then meta.school = e.school end
+            end
+            if testPlate then
+                meta = meta or {}
+                meta.anchorPlate = testPlate
+            end
+            ZSBT.FireTestText(e.text, viewArea, fontFace, fontSize, outlineFlag,
+                              fontAlpha, anchorH, dirMult, duration, e.color, meta)
+        end)
+    end
+end
+
+------------------------------------------------------------------------
+-- TestScrollAreaCrit: Fire crit test events into the named scroll area.
+-- Uses the crit font settings for the "Pow" sticky animation.
+------------------------------------------------------------------------
+function ZSBT.TestScrollAreaCrit(areaName)
+    if not areaName then
+        Addon:Print(L["No scroll area selected for crit test."])
+        return
+    end
+
+    if not isUnlocked then
+        Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
+        return
+    end
+
+    local area = ZSBT.db and ZSBT.db.profile
+                  and ZSBT.db.profile.scrollAreas
+                  and ZSBT.db.profile.scrollAreas[areaName]
+    if not area then
+        Addon:Print(L["Scroll area '"] .. areaName .. L["' not found."])
+        return
+    end
+
+    local viewArea, testPlate = TestAreaView(area, true)
+    local fontFace, fontSize, outlineFlag, fontAlpha =
+        ResolveFontForArea(areaName, testPlate ~= nil)
+    local anchorH = ({["Left"] = "LEFT", ["Center"] = "CENTER", ["Right"] = "RIGHT"})[viewArea.alignment] or "CENTER"
+    local dirMult = (viewArea.direction == "Down") and -1 or 1
+    local duration = 2.0 / (viewArea.animSpeed or 1.0)
+
+    -- Fire one sample per crit class that resolves to this area, with the
+    -- class's own configured color/font/sticky — the same resolution the
+    -- real emit probes apply (kind buckets win over the base crits conf;
+    -- routing honored unless forceCritsInline scrolls crits).
+    local profile = ZSBT.db and ZSBT.db.profile
+    local outgoing = type(profile.outgoing) == "table" and profile.outgoing or {}
+    local incoming = type(profile.incoming) == "table" and profile.incoming or {}
+    local pets = type(profile.pets) == "table" and profile.pets or {}
+    local forceInline = profile and profile.general and profile.general.forceCritsInline == true
+    local schoolCol = ZSBT.SchoolColorFromMask
+
+    local function outCritConf(kind)
+        if kind == "heal" and type(outgoing.critHealing) == "table" then
+            return outgoing.critHealing
+        elseif kind ~= "heal" and type(outgoing.critDamage) == "table" then
+            return outgoing.critDamage
+        end
+        return outgoing.crits
+    end
+
+    local function critColor(conf, schoolMask, fallback)
+        local cc = type(conf) == "table" and conf.color or nil
+        if type(cc) == "table" and type(cc.r) == "number"
+            and type(cc.g) == "number" and type(cc.b) == "number" then
+            return { r = cc.r, g = cc.g, b = cc.b }
+        end
+        if type(conf) == "table" and conf.useSchoolColors == true and schoolCol and schoolMask then
+            return schoolCol(schoolMask) or { r = 1, g = 1, b = 1 }
+        end
+        return fallback
+    end
+
+    local YELLOW = { r = 1.00, g = 1.00, b = 0.00 }
+    local GREEN  = { r = 0.20, g = 1.00, b = 0.40 }
+
+    local samples = {}
+    -- When a crit bucket's impact FX is school-themed (auto), the motif
+    -- comes from the wound's school mask — cycle the test samples
+    -- through real schools (persistent counter, so it rotates across
+    -- clicks too) instead of always fire. Heal buckets have no
+    -- auto-school mode; their fixed holy mask stays. fxBucket mirrors
+    -- AE_StepCrack's bucket lookup.
+    local function fxBucket(stream, kind)
+        if kind == "pet" then return pets.critDamage end
+        if kind == "pet_in_damage" then return pets.critIncoming end
+        if kind == "heal" then
+            return (stream == "incoming" and incoming or outgoing).critHealing
+        end
+        return (stream == "incoming" and incoming or outgoing).critDamage
+    end
+    -- legacyCritArea: incoming buckets keep a legacy per-category crit
+    -- scroll-area setting that still routes in the live path.
+    local function queue(text, stream, kind, conf, baseArea, color, legacyCritArea, school)
+        local dest, routed = baseArea, false
+        if not forceInline then
+            if type(conf) == "table" and conf.enabled == true
+                and type(conf.scrollArea) == "string" and conf.scrollArea ~= "" then
+                dest, routed = conf.scrollArea, true
+            elseif type(legacyCritArea) == "string" and legacyCritArea ~= "" then
+                dest, routed = legacyCritArea, true
+            end
+        end
+        if dest ~= areaName then return end
+        local b = fxBucket(stream, kind)
+        if type(b) == "table" and b.impactFxStyle == "school" then
+            school = NextTestSchoolMask()
+            -- School-colored text follows the cycled motif too.
+            if type(conf) == "table" and conf.useSchoolColors == true and schoolCol then
+                color = schoolCol(school) or color
+            end
+        end
+        samples[#samples + 1] = {
+            text = text, stream = stream, kind = kind, conf = conf,
+            color = color, routed = routed, school = school,
+        }
+    end
+
+    -- School masks on the sample metas let school-themed impact FX pick
+    -- a real motif (fire for damage, holy for heals) like live wounds.
+    -- Texts mirror live formats: outgoing appends the spell name when
+    -- showSpellNames is on, pets label via the aggregation mode.
+    local ocD = outCritConf("damage")
+    queue(TestNamedAmount(4271, L["Fireball"] or "Fireball"), "outgoing", "damage", ocD,
+        (type(outgoing.damage) == "table" and outgoing.damage.scrollArea) or "Outgoing",
+        critColor(ocD, 4, YELLOW), nil, 4)
+    local ocH = outCritConf("heal")
+    queue(TestNamedAmount(2150, L["Rejuvenation"] or "Rejuvenation"), "outgoing", "heal", ocH,
+        (type(outgoing.healing) == "table" and outgoing.healing.scrollArea) or "Outgoing",
+        critColor(ocH, 2, GREEN), nil, 2)
+    local icD = ResolveIncomingCritConf("damage")
+    local inDmg = type(incoming.damage) == "table" and incoming.damage or {}
+    queue(TestFmtAmount(4206), "incoming", "damage", icD,
+        inDmg.scrollArea or "Incoming",
+        critColor(icD, nil, YELLOW), inDmg.critScrollArea, 4)
+    local icH = ResolveIncomingCritConf("heal")
+    local inHeal = type(incoming.healing) == "table" and incoming.healing or {}
+    queue(TestFmtAmount(2150), "incoming", "heal", icH,
+        inHeal.scrollArea or "Incoming",
+        critColor(icH, nil, GREEN), inHeal.critScrollArea, 2)
+    -- Pet kinds carry no stream — ResolveCritFont picks the bucket off
+    -- kind alone (pets.critDamage / pets.critIncoming).
+    queue(TestPetAmount(963), nil, "pet", pets.critDamage,
+        pets.scrollArea or "Outgoing",
+        critColor(pets.critDamage, 4, (type(pets.outgoingCritColor) == "table" and pets.outgoingCritColor) or YELLOW), nil, 4)
+    queue("-" .. TestFmtAmount(1204), nil, "pet_in_damage", pets.critIncoming,
+        pets.incomingDamageScrollArea or "Pet Incoming",
+        critColor(pets.critIncoming, 4, (type(pets.incomingDamageCritColor) == "table" and pets.incomingDamageCritColor) or YELLOW), nil, 4)
+
+    for i, s in ipairs(samples) do
+        local meta = BuildCritMeta(s.stream, s.kind)
+        local conf = s.conf
+        -- Sticky mirrors the emit paths: outgoing applies it whenever
+        -- conf.sticky ~= false; incoming only when the bucket is enabled.
+        local stickyOn = (type(conf) == "table") and (conf.sticky ~= false)
+            and (s.stream ~= "incoming" or conf.enabled == true)
+        if stickyOn then
+            meta.stickyCrit = true
+            meta.stickyJiggle = (conf.stickyJiggle ~= false)
+            meta.stickyScale = 1.12
+            meta.stickyDurationMult = 1.25
+        end
+        if s.routed then meta.critRouted = true end
+        if s.kind == "heal" then ApplyHealCritMeta(meta, s.stream) end
+        if s.school then meta.school = s.school end
+        if testPlate then meta.anchorPlate = testPlate end
+        C_Timer.After((i - 1) * 0.6, function()
+            ZSBT.FireTestText(s.text, viewArea, fontFace, fontSize, outlineFlag,
+                              fontAlpha, anchorH, dirMult, duration, s.color, meta)
+        end)
+    end
+    if #samples == 0 then
+        Addon:Print(string.format(L["No crits are configured to scroll into '%s'."], tostring(areaName)))
+    end
+end
+
+BuildCritMeta = function(stream, kind)
+	local critMeta = { isCrit = true }
+	if type(stream) == "string" and stream ~= "" then
+		critMeta.stream = stream
+	end
+	if type(kind) == "string" and kind ~= "" then
+		critMeta.kind = kind
+	end
+	-- Resolve through the real emit-path resolver (Core/Display_Decide) so
+	-- tests honor every configured layer: kind buckets
+	-- (critDamage/critHealing/pets.critDamage), stream overrides, then
+	-- the global critFont, including anim + FX intensity.
+	if ZSBT.ResolveCritFont then
+		local face, size, outline, scale, mode, fx = ZSBT.ResolveCritFont(critMeta)
+		critMeta.critFace = face
+		critMeta.critSize = size
+		critMeta.critOutline = outline
+		critMeta.critScale = scale or 1.5
+		critMeta.critAnim = mode or "Pow"
+		critMeta.critFxIntensity = fx or 1.0
+	else
+		critMeta.critSize = 28
+		critMeta.critOutline = "THICKOUTLINE"
+		critMeta.critScale = 1.5
+		critMeta.critAnim = "Pow"
+		critMeta.critFxIntensity = 1.0
+	end
+
+	-- Incoming heal crits may carry an explicit anim in the bucket's
+	-- critFont — the flag must exist before the forceInline block or it
+	-- would be overridden (mirrors Incoming_Probe → Display:Emit order).
+	local profile = ZSBT.db and ZSBT.db.profile
+	if critMeta.stream == "incoming" and critMeta.kind == "heal" then
+		local cf = profile and profile.incoming and profile.incoming.critHealing
+			and profile.incoming.critHealing.critFont
+		if type(cf) == "table" and cf.anim ~= nil then
+			critMeta.critAnimExplicit = true
+		end
+	end
+
+	-- Inline crits (mirrors Display:Emit's forceCritsInline branch):
+	-- general.inlineCrit owns face/outline/size/scale + the optional FX
+	-- pass — unless the bucket picked an explicit anim.
+	local general = profile and profile.general
+	if general and general.forceCritsInline == true
+		and critMeta.critAnimExplicit ~= true then
+		critMeta.critAnim = "Area"
+		critMeta.stickyCrit = nil
+		local ic = general.inlineCrit
+		if type(ic) == "table" then
+			local LSM = LibStub("LibSharedMedia-3.0", true)
+			local faceKey = ic.face
+			if LSM and type(faceKey) == "string" and faceKey ~= "" then
+				local fetched = LSM:Fetch("font", faceKey)
+				if fetched then critMeta.critFace = fetched end
+			else
+				critMeta.critFace = nil
+			end
+			local outlineKey = ic.outline
+			if type(outlineKey) == "string" and outlineKey ~= "" then
+				critMeta.critOutline = ZSBT.OUTLINE_STYLES and ZSBT.OUTLINE_STYLES[outlineKey] or nil
+			else
+				critMeta.critOutline = nil
+			end
+			if ic.useScale == false then
+				local sz = tonumber(ic.size)
+				critMeta.critSize = (sz and sz > 0) and sz or nil
+			else
+				critMeta.critSize = nil
+			end
+			local fxKey = ic.fx
+			if fxKey == "Shake" or fxKey == "Pulse" or fxKey == "Chromatic" or fxKey == "Spin" then
+				critMeta.inlineCritFx = fxKey
+			else
+				critMeta.inlineCritFx = "None"
+			end
+			local fi = tonumber(ic.fxIntensity)
+			critMeta.inlineCritFxIntensity = (fi ~= nil) and fi or 1.0
+		end
+		local sc = (type(ic) == "table") and tonumber(ic.scale) or nil
+		critMeta.critScale = (sc and sc > 0) and sc or 1.0
+	end
+
+	return critMeta
+end
+
 function ZSBT.TestIncomingHealCrit()
 	if not isUnlocked then
 		Addon:Print(L["Scroll areas must be unlocked to test. Click 'Unlock Scroll Areas' first."])
@@ -4832,13 +5441,13 @@ function ZSBT.TestIncomingHealCrit()
 	local anchorH = ({["Left"] = "LEFT", ["Center"] = "CENTER", ["Right"] = "RIGHT"})[area.alignment] or "CENTER"
 	local dirMult = (area.direction == "Down") and -1 or 1
 	local duration = 2.0 / (area.animSpeed or 1.0)
-	local critMeta = BuildCritMeta("incoming")
+	local critMeta = BuildCritMeta("incoming", "heal")
 	ApplyResolvedCritMeta(critMeta, resolved, conf)
-	-- Real path: heal crits always ride the scroll path at a modest scale.
-	critMeta.critAnim = "Area"
-	critMeta.critScale = 1.2
-	local color = {r = 0.20, g = 1.00, b = 0.40}
-	ZSBT.FireTestText("*+7,777*", area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
+	ApplyHealCritMeta(critMeta, "incoming")
+	local cc = resolved and resolved.color
+	local color = (type(cc) == "table" and type(cc.r) == "number" and type(cc.g) == "number" and type(cc.b) == "number")
+		and { r = cc.r, g = cc.g, b = cc.b } or {r = 0.20, g = 1.00, b = 0.40}
+	ZSBT.FireTestText(TestFmtAmount(7777), area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
 end
 
 function ZSBT.TestIncomingDamageCrit()
@@ -4867,11 +5476,13 @@ function ZSBT.TestIncomingDamageCrit()
 	local anchorH = ({["Left"] = "LEFT", ["Center"] = "CENTER", ["Right"] = "RIGHT"})[area.alignment] or "CENTER"
 	local dirMult = (area.direction == "Down") and -1 or 1
 	local duration = 2.0 / (area.animSpeed or 1.0)
-	local critMeta = BuildCritMeta("incoming")
+	local critMeta = BuildCritMeta("incoming", "damage")
 	ApplyResolvedCritMeta(critMeta, resolved, conf)
 	if forceInline then critMeta.critAnim = "Area" end
-	local color = {r = 1.00, g = 1.00, b = 0.00}
-	ZSBT.FireTestText("*9,999*", area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
+	local cc = resolved and resolved.color
+	local color = (type(cc) == "table" and type(cc.r) == "number" and type(cc.g) == "number" and type(cc.b) == "number")
+		and { r = cc.r, g = cc.g, b = cc.b } or {r = 1.00, g = 1.00, b = 0.00}
+	ZSBT.FireTestText(TestFmtAmount(9999), area, fontFace, fontSize, outlineFlag, fontAlpha, anchorH, dirMult, duration, color, critMeta)
 end
 
 ------------------------------------------------------------------------
@@ -4882,24 +5493,219 @@ end
 -- individual animation settings.
 -- Internal function - called once per test cycle.
 ------------------------------------------------------------------------
-local function FireAllAreasOnce()
-    -- Mock event templates (mix of damage, healing, notifications)
-    local mockEvents = {
-        { text = L["Fireball 1523"],      type = "damage" },
-        { text = L["Heal +842"],           type = "healing" },
-        { text = L["Wind Shear Ready!"],   type = "notification" },
-        { text = L["Pyroblast 2841"],      type = "damage" },
-        { text = L["Rejuvenation +234"],   type = "healing" },
-    }
+------------------------------------------------------------------------
+-- GetAreaTestEvents: the sample stream for a test click, built from
+-- profile routing so each area previews what the player's config
+-- actually sends it — incoming/outgoing damage, heals, misses, crits
+-- (with their sticky conf), pets, interrupts, cooldowns, triggers and
+-- the spam-rule default. Falls back to a small generic set when nothing
+-- routes to the area.
+------------------------------------------------------------------------
+function ZSBT.GetAreaTestEvents(areaName)
+    local evts = {}
+    local WHITE = { r = 1, g = 1, b = 1 }
+    local function add(text, color, isCrit, stream, stickyConf, kind, school)
+        if #evts < 6 then
+            evts[#evts + 1] = {
+                text = text, color = (type(color) == "table" and color) or WHITE,
+                crit = isCrit == true, stream = stream, stickyConf = stickyConf,
+                kind = kind, school = school,
+            }
+        end
+    end
 
-    -- Fire test events into each unlocked area
+    local prof = ZSBT.db and ZSBT.db.profile
+    if not prof then
+        add(L["Fireball 1523"], { r = 1, g = 0.25, b = 0.25 })
+        return evts
+    end
+
+    local incoming = type(prof.incoming) == "table" and prof.incoming or {}
+    local outgoing = type(prof.outgoing) == "table" and prof.outgoing or {}
+    local pets = type(prof.pets) == "table" and prof.pets or {}
+    local forceInline = prof.general and prof.general.forceCritsInline == true
+    local schoolCol = ZSBT.SchoolColorFromMask
+    -- Auto school-themed impact FX resolves the motif off the wound's
+    -- school mask — test samples cycle real masks (persistent counter,
+    -- so it rotates across clicks) instead of always landing fire.
+    local function fxSchoolMask(bucket, fallback)
+        if type(bucket) == "table" and bucket.impactFxStyle == "school" then
+            return NextTestSchoolMask()
+        end
+        return fallback
+    end
+
+    -- Incoming damage / healing / misses
+    local inDmg = incoming.damage or {}
+    if inDmg.scrollArea == areaName then
+        if incoming.useSchoolColors and schoolCol then
+            add(TestFmtAmount(1842), schoolCol(4))
+            add(TestFmtAmount(673), schoolCol(32))
+        else
+            add(TestFmtAmount(1842), incoming.customDamageColor)
+            add(TestFmtAmount(673), incoming.customDamageColor)
+        end
+    end
+    local inHeal = incoming.healing or {}
+    if inHeal.scrollArea == areaName then
+        add(TestFmtAmount(512), incoming.customHealingColor)
+        add(TestFmtAmount(98), incoming.customHealingColor)
+    end
+    local inMiss = incoming.misses or {}
+    local inMissArea = inMiss.scrollArea or inDmg.scrollArea
+    if inMissArea == areaName and inDmg.showMisses ~= false then
+        add("Dodge", inMiss.color)
+    end
+    -- Incoming crit routing (kind-override confs win, same as live)
+    if not forceInline then
+        local resDmg = ResolveIncomingCritConf("damage")
+        if type(resDmg) == "table" and resDmg.enabled == true and resDmg.scrollArea == areaName then
+            local mask = fxSchoolMask(incoming.critDamage, 4)
+            add(TestFmtAmount(4206),
+                (resDmg.useSchoolColors == true and schoolCol and schoolCol(mask)) or resDmg.color,
+                true, "incoming", resDmg, "damage", mask)
+        end
+        local resHeal = ResolveIncomingCritConf("heal")
+        if type(resHeal) == "table" and resHeal.enabled == true and resHeal.scrollArea == areaName then
+            add(TestFmtAmount(2150), resHeal.color, true, "incoming", resHeal, "heal", 2)
+        end
+    end
+
+    -- Outgoing damage / healing / misses
+    local outDmg = outgoing.damage or {}
+    if outDmg.scrollArea == areaName then
+        if outgoing.useSchoolColors and schoolCol then
+            add(TestNamedAmount(1523, L["Fireball"] or "Fireball"), schoolCol(4))
+            add(TestNamedAmount(2841, L["Pyroblast"] or "Pyroblast"), schoolCol(4))
+        else
+            add(TestNamedAmount(1523, L["Fireball"] or "Fireball"), outgoing.customDamageColor)
+            add(TestNamedAmount(2841, L["Pyroblast"] or "Pyroblast"), outgoing.customDamageColor)
+        end
+    end
+    local outHeal = outgoing.healing or {}
+    if outHeal.scrollArea == areaName then
+        add(TestNamedAmount(842, L["Rejuvenation"] or "Rejuvenation"), outgoing.customHealingColor)
+    end
+    local outMiss = outgoing.misses or {}
+    local outMissArea = outMiss.scrollArea or outDmg.scrollArea
+    if outMissArea == areaName and outDmg.showMisses ~= false then
+        add("Parry", outMiss.color)
+    end
+    -- Outgoing crit routing (kind buckets win on presence, like live)
+    if not forceInline then
+        local ocd = type(outgoing.critDamage) == "table" and outgoing.critDamage or outgoing.crits
+        if type(ocd) == "table" and ocd.enabled == true and ocd.scrollArea == areaName then
+            local mask = fxSchoolMask(outgoing.critDamage, 4)
+            add(TestNamedAmount(4271, L["Fireball"] or "Fireball"),
+                (ocd.useSchoolColors == true and schoolCol and schoolCol(mask)) or ocd.color,
+                true, "outgoing", ocd, "damage", mask)
+        end
+        local och = type(outgoing.critHealing) == "table" and outgoing.critHealing or outgoing.crits
+        if type(och) == "table" and och.enabled == true and och.scrollArea == areaName then
+            add(TestNamedAmount(2150, L["Rejuvenation"] or "Rejuvenation"),
+                (och.useSchoolColors == true and schoolCol and schoolCol(2)) or och.color,
+                true, "outgoing", och, "heal", 2)
+        end
+    end
+
+    -- Pets (live formats: aggregation label for outgoing, "+amt name"
+    -- for pet heals, "-amt" bare for incoming damage)
+    if pets.scrollArea == areaName and pets.enabled ~= false then
+        add(TestPetAmount(412), pets.outgoingDamageColor)
+    end
+    if pets.showHealing == true and pets.healScrollArea == areaName then
+        add("+" .. TestFmtAmount(214) .. " " .. (L["Healing Surge"] or "Healing Surge"),
+            pets.incomingHealColor)
+    end
+    if pets.showIncomingDamage == true and pets.incomingDamageScrollArea == areaName then
+        add("-" .. TestFmtAmount(318), pets.incomingDamageColor)
+    end
+    local pc = pets.critDamage
+    if type(pc) == "table" and pc.enabled == true and pc.scrollArea == areaName then
+        local mask = fxSchoolMask(pc, 4)
+        add(TestPetAmount(963),
+            (pc.useSchoolColors == true and schoolCol and schoolCol(mask)) or pets.outgoingCritColor,
+            true, nil, pc, "pet", mask)
+    end
+    -- Incoming pet crits: route via pets.critIncoming when enabled,
+    -- else they land on the base incoming-pet-damage area.
+    local pci = pets.critIncoming
+    local pciDest = pets.incomingDamageScrollArea or "Pet Incoming"
+    if not forceInline and type(pci) == "table" and pci.enabled == true
+        and type(pci.scrollArea) == "string" and pci.scrollArea ~= "" then
+        pciDest = pci.scrollArea
+    end
+    if pets.showIncomingDamage == true and pciDest == areaName then
+        local mask = fxSchoolMask(pci, 4)
+        add("-" .. TestFmtAmount(1204),
+            (type(pci) == "table" and pci.useSchoolColors == true and schoolCol and schoolCol(mask))
+                or (type(pci) == "table" and pci.color) or pets.incomingDamageCritColor,
+            true, nil, pci, "pet_in_damage", mask)
+    end
+
+    -- Notifications family: interrupts, cooldowns, triggers
+    local intA = prof.interruptAlerts
+    if type(intA) == "table" and intA.scrollArea == areaName then
+        add(L["Interrupted!"], intA.color)
+    end
+    local cds = prof.cooldowns
+    if type(cds) == "table" and cds.enabled ~= false and cds.scrollArea == areaName then
+        add((cds.format or "%s Ready!"):gsub("%%s", L["Wind Shear"] or "Wind Shear"), WHITE)
+    end
+    local trigItems = prof.triggers and prof.triggers.items
+    if type(trigItems) == "table" then
+        for _, it in pairs(trigItems) do
+            local a = type(it) == "table" and it.action or nil
+            if it.enabled ~= false and type(a) == "table"
+                and a.scrollArea == areaName and type(a.text) == "string" and a.text ~= "" then
+                add((a.text:gsub("{spell}", L["Spell"])), a.color)
+            end
+        end
+    end
+    -- Spam-control default rule area
+    local routing = prof.spamControl and prof.spamControl.routing
+    if type(routing) == "table" and routing.spellRulesDefaultArea == areaName then
+        add(TestNamedAmount(1204, L["Shadow Bolt"] or "Shadow Bolt"),
+            outgoing.useSchoolColors and schoolCol and schoolCol(32) or nil)
+    end
+
+    -- Nothing routes here — keep a small generic sample so the area is
+    -- still testable.
+    if #evts == 0 then
+        add(TestNamedAmount(1523, L["Fireball"] or "Fireball"), { r = 1, g = 0.25, b = 0.25 })
+        add(TestFmtAmount(842), { r = 0.2, g = 1, b = 0.2 })
+        add(TestNamedAmount(2841, L["Pyroblast"] or "Pyroblast"), { r = 1, g = 0.5, b = 0 })
+    end
+
+    -- Everything sampled is a crit — the stream reads like the crit
+    -- test, which confused at least one player; say why out loud.
+    if #evts > 0 then
+        local allCrit = true
+        for _, e in ipairs(evts) do
+            if not e.crit then allCrit = false break end
+        end
+        if allCrit and Addon and Addon.Print then
+            Addon:Print(string.format(
+                L["Only crits are configured to scroll into '%s'."],
+                tostring(areaName)))
+        end
+    end
+    return evts
+end
+
+local function FireAllAreasOnce()
+    -- Fire each area's routed sample stream (see GetAreaTestEvents)
     for areaName, _ in pairs(activeFrames) do
         local area = ZSBT.db and ZSBT.db.profile
                       and ZSBT.db.profile.scrollAreas
                       and ZSBT.db.profile.scrollAreas[areaName]
         
         if area then
-            local fontFace, fontSize, outlineFlag, fontAlpha = ResolveFontForArea(areaName)
+            -- With the np editor open, np-anchored areas preview their
+            -- plate stream on the mock plate (Test All).
+            local viewArea, testPlate = TestAreaView(area, false)
+            local fontFace, fontSize, outlineFlag, fontAlpha =
+                ResolveFontForArea(areaName, testPlate ~= nil)
 
             -- Determine alignment anchor point
             local alignmentMap = {
@@ -4907,22 +5713,40 @@ local function FireAllAreasOnce()
                 ["Center"] = "CENTER",
                 ["Right"]  = "RIGHT",
             }
-            local anchorH = alignmentMap[area.alignment] or "CENTER"
+            local anchorH = alignmentMap[viewArea.alignment] or "CENTER"
 
             -- Determine scroll direction multiplier
-            local dirMult = (area.direction == "Down") and -1 or 1
+            local dirMult = (viewArea.direction == "Down") and -1 or 1
 
             -- Animation duration
             local baseDuration = 2.0
-            local duration = baseDuration / (area.animSpeed or 1.0)
+            local duration = baseDuration / (viewArea.animSpeed or 1.0)
 
-            -- Fire 3 mock events with stagger
-            for i = 1, 3 do
-                local mockEvent = mockEvents[((i - 1) % #mockEvents) + 1]
-                
+            local evts = ZSBT.GetAreaTestEvents and ZSBT.GetAreaTestEvents(areaName) or {}
+            for i, e in ipairs(evts) do
                 C_Timer.After((i - 1) * 0.3, function()
-                    ZSBT.FireTestText(mockEvent.text, area, fontFace, fontSize,
-                                      outlineFlag, fontAlpha, anchorH, dirMult, duration)
+                    local meta = nil
+                    if e.crit and BuildCritMeta then
+                        meta = BuildCritMeta(
+                            (e.kind == "pet" or e.kind == "pet_in_damage") and nil
+                                or (e.stream or "outgoing"),
+                            e.kind)
+                        local sc = e.stickyConf
+                        if sc and sc.sticky ~= false then
+                            meta.stickyCrit = true
+                            meta.stickyJiggle = (sc.stickyJiggle ~= false)
+                            meta.stickyScale = 1.12
+                            meta.stickyDurationMult = 1.25
+                        end
+                        if e.kind == "heal" then ApplyHealCritMeta(meta, e.stream) end
+                        if e.school then meta.school = e.school end
+                    end
+                    if testPlate then
+                        meta = meta or {}
+                        meta.anchorPlate = testPlate
+                    end
+                    ZSBT.FireTestText(e.text, viewArea, fontFace, fontSize,
+                                      outlineFlag, fontAlpha, anchorH, dirMult, duration, e.color, meta)
                 end)
             end
         end

@@ -160,6 +160,17 @@ local function ResolveCritFont(meta)
                 critConf = cf
             end
         end
+    elseif meta and meta.kind == "pet_in_damage" then
+        -- Incoming pet crits (damage to your pet): dedicated bucket at
+        -- pets.critIncoming.critFont (Crits > Incoming Pet Crits).
+        local pc = profile.pets and profile.pets.critIncoming
+        local cf = pc and pc.critFont
+        if type(cf) == "table" then
+            kindCf = cf
+            if cf.enabled == true then
+                critConf = cf
+            end
+        end
     end
     local general = profile.general.font or {}
 
@@ -238,6 +249,11 @@ local function ResolveCritFont(meta)
 
 	return critFace, critSize, critOutline, critScale, mode, fxIntensity
 end
+
+-- Exported so the unlock-mode test path resolves crit styling through the
+-- same resolver the live emit path uses (kind buckets → stream override →
+-- global critFont, anim + FX intensity).
+ZSBT.ResolveCritFont = ResolveCritFont
 
 ------------------------------------------------------------------------
 -- AoE Merge Buffer

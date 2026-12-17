@@ -52,6 +52,10 @@ ZSBT.DEFAULTS = {
 			quickControlBarEnabled = false,
 			quickControlBarPos = { x = 0, y = 220 },
 
+			-- Unlock-mode alignment grid + snap-to-grid.
+			gridShow = false,
+			gridSnap = false,
+
 			-- Minimap button (simple native button, no LDB libs)
 			minimap = {
                 hide  = false,

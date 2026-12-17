@@ -55,6 +55,9 @@ local function critBucketAnim(stream, kind)
     if kind == "pet" then
         local cf = prof.pets and prof.pets.critDamage and prof.pets.critDamage.critFont
         a = (type(cf) == "table") and ValidCritAnim(cf.anim) or nil
+    elseif kind == "pet_in" then
+        local cf = prof.pets and prof.pets.critIncoming and prof.pets.critIncoming.critFont
+        a = (type(cf) == "table") and ValidCritAnim(cf.anim) or nil
     else
         local sd = prof[stream]
         local bucket = sd and sd[kind == "heal" and "critHealing" or "critDamage"]
@@ -2096,6 +2099,7 @@ function ZSBT.BuildTab_Crits()
             outgoingCritDamage = ZSBT._shellMode and ZSBT._CritBucketGroup(L["Outgoing Crit Damage"], ZSBT._critBuckets.outgoing and ZSBT._critBuckets.outgoing.damage, 42) or nil,
             outgoingCritHealing = ZSBT._shellMode and ZSBT._CritBucketGroup(L["Outgoing Crit Heals"], ZSBT._critBuckets.outgoing and ZSBT._critBuckets.outgoing.heal, 43) or nil,
             outgoingPetCritDamage = ZSBT._shellMode and ZSBT._CritBucketGroup(L["Outgoing Pet Crits"], ZSBT._critBuckets.pets and ZSBT._critBuckets.pets.damage, 44) or nil,
+            incomingPetCritDamage = ZSBT._shellMode and ZSBT._CritBucketGroup(L["Incoming Pet Crits"], ZSBT._critBuckets.pets and ZSBT._critBuckets.pets.incoming, 45) or nil,
             		},
 	}
 end
@@ -5398,11 +5402,36 @@ local function EnsureSelectedScrollArea()
     return selectedScrollArea
 end
 
-function ZSBT.SetSelectedScrollArea(areaName)
+function ZSBT.GetSelectedScrollArea()
+	return EnsureSelectedScrollArea()
+end
+
+function ZSBT.GetNpEditContext()
+	return npEditCtx
+end
+
+function ZSBT.SetNpEditContext(view)
+	if view == "nameplate" or view == "screen" then
+		npEditCtx = view
+	end
+end
+
+function ZSBT.SetSelectedScrollArea(areaName, view)
 	if type(areaName) ~= "string" or areaName == "" then return end
 	if not ZSBT or not ZSBT.db or not ZSBT.db.profile or not ZSBT.db.profile.scrollAreas then return end
-	if not ZSBT.db.profile.scrollAreas[areaName] then return end
+	local area = ZSBT.db.profile.scrollAreas[areaName]
+	if not area then return end
 	selectedScrollArea = areaName
+	-- Clicking an editor representation selects the matching settings
+	-- view too: the nameplate box edits the np settings, the screen frame
+	-- edits the screen fallback. Non-anchored areas have no split view.
+	if (view == "nameplate" or view == "screen")
+		and ZSBT.IsNpAnchored and ZSBT.IsNpAnchored(area) then
+		npEditCtx = view
+	end
+	if ZSBT.UpdateSelectedAreaVisual then
+		ZSBT.UpdateSelectedAreaVisual()
+	end
 	local reg = LibStub and LibStub("AceConfigRegistry-3.0", true)
 	if reg and reg.NotifyChange then
 		reg:NotifyChange("ZSBT")
@@ -5548,8 +5577,7 @@ function ZSBT.BuildTab_ScrollAreas()
                         values = function() return ZSBT.GetScrollAreaNames() end,
                         get    = function() return EnsureSelectedScrollArea() end,
                         set    = function(_, val)
-                            selectedScrollArea = val
-                            LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+                            ZSBT.SetSelectedScrollArea(val)
                         end,
                     },
                     deleteArea = {
@@ -5746,7 +5774,7 @@ function ZSBT.BuildTab_ScrollAreas()
             anchorMode = {
                 type   = "select",
                 name   = L["Anchor"],
-                desc   = L["Where this scroll area sits. Screen: fixed offsets from display center. Target nameplate: every hit lands on the nameplate of the unit that took it (unresolvable hits use your target's plate), and falls back to Screen when no plate exists. Use Settings For and the Nameplate Editor to lay out the plate stream."],
+                desc   = L["Where this scroll area sits. Screen: fixed offsets from display center. Target nameplate: every hit lands on the nameplate of the unit that took it (unresolvable hits use your target's plate), and falls back to Screen when no plate exists. Unlock the scroll areas and toggle the on-screen Nameplate Editor to lay out the plate stream."],
                 order  = 10.5,
                 -- Target nameplate is only offered to areas that receive
                 -- outgoing events (an area already set to it keeps the
@@ -5788,6 +5816,12 @@ function ZSBT.BuildTab_ScrollAreas()
                 get    = function() return npEditCtx end,
                 set    = function(_, val)
                     npEditCtx = val
+                    -- The selected-area glow follows the edited view —
+                    -- flipping this moves it between the screen frame and
+                    -- the nameplate box.
+                    if ZSBT.UpdateSelectedAreaVisual then
+                        ZSBT.UpdateSelectedAreaVisual()
+                    end
                     LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
                 end,
             },
@@ -5796,19 +5830,6 @@ function ZSBT.BuildTab_ScrollAreas()
                 name   = L["Nameplate Attachment"],
                 order  = 10.55,
                 hidden = function() return not editingNp() end,
-            },
-            npEditorBtn = {
-                type   = "execute",
-                name   = L["Open Nameplate Editor"],
-                desc   = L["Opens a dedicated editor: a draggable mock nameplate plus every nameplate-anchored area's scroll box attached to it. Drag the plate, drag or resize boxes to set the layout visually."],
-                order  = 10.75,
-                width  = "full",
-                hidden = function() return not npModeActive() end,
-                func   = function()
-                    if ZSBT.ShowNameplateEditor then
-                        ZSBT.ShowNameplateEditor()
-                    end
-                end,
             },
             npMatchWidth = {
                 type   = "toggle",
@@ -6288,100 +6309,6 @@ function ZSBT.BuildTab_ScrollAreas()
                     if area then area.animSpeed = val end
                 end,
             },
-            testAnimation = {
-                type     = "execute",
-                name     = L["Test Selected"],
-                desc     = L["Fire 3 test events into this scroll area using its current settings. "] ..
-                           L["Scroll areas must be unlocked to test."],
-                order    = 26,
-                width    = full,
-                hidden   = function() return not selectedScrollArea end,
-                disabled = function()
-                    if not selectedScrollArea then return true end
-                    if ZSBT.IsScrollAreasUnlocked and not ZSBT.IsScrollAreasUnlocked() then
-                        return true
-                    end
-                    return false
-                end,
-                func     = function()
-                    if ZSBT.TestScrollArea then
-                        ZSBT.TestScrollArea(selectedScrollArea)
-                    else
-                        Addon:Print(L["Display system not yet available."])
-                    end
-                end,
-            },
-            testCrit = {
-                type     = "execute",
-                name     = L["Test Crit"],
-                desc     = L["Fire 3 crit test events with the Pow/sticky animation and crit font settings. "] ..
-                           L["Scroll areas must be unlocked to test."],
-                order    = 26.5,
-                width    = full,
-                hidden   = function() return not selectedScrollArea end,
-                disabled = function()
-                    if not selectedScrollArea then return true end
-                    if ZSBT.IsScrollAreasUnlocked and not ZSBT.IsScrollAreasUnlocked() then
-                        return true
-                    end
-                    return false
-                end,
-                func     = function()
-                    if ZSBT.TestScrollAreaCrit then
-                        local areaToTest = selectedScrollArea
-                        local prof = ZSBT.db and ZSBT.db.profile
-                        local forceInline = prof and prof.general and prof.general.forceCritsInline == true
-                        local oc = prof and prof.outgoing and prof.outgoing.crits
-                        if (not forceInline) and oc and oc.enabled == true and type(oc.scrollArea) == "string" and oc.scrollArea ~= "" then
-                            areaToTest = oc.scrollArea
-                        end
-                        ZSBT.TestScrollAreaCrit(areaToTest)
-						if ZSBT.TestIncomingHealCrit then
-							ZSBT.TestIncomingHealCrit()
-						end
-						if ZSBT.TestIncomingDamageCrit then
-							ZSBT.TestIncomingDamageCrit()
-						end
-                    else
-                        Addon:Print(L["Crit test not yet available."])
-                    end
-                end,
-            },
-            testAllAreas = {
-                type     = "execute",
-                name     = function()
-                    if ZSBT.IsContinuousTesting and ZSBT.IsContinuousTesting() then
-                        return L["Stop All Tests"]
-                    end
-                    return L["Test All (Unlocked)"]
-                end,
-                desc     = L["Toggle continuous test animation on all unlocked scroll areas. "] ..
-                           L["Animations repeat every 3 seconds. Scroll areas must be unlocked to test."],
-                order    = 27,
-                width    = full,
-                disabled = function()
-                    -- Disabled if areas aren't unlocked (unless already running, then allow stop)
-                    if ZSBT.IsContinuousTesting and ZSBT.IsContinuousTesting() then
-                        return false
-                    end
-                    if ZSBT.IsScrollAreasUnlocked and not ZSBT.IsScrollAreasUnlocked() then
-                        return true
-                    end
-                    return false
-                end,
-                func     = function()
-                    if ZSBT.IsContinuousTesting and ZSBT.IsContinuousTesting() then
-                        if ZSBT.StopContinuousTesting then
-                            ZSBT.StopContinuousTesting()
-                        end
-                    else
-                        if ZSBT.StartContinuousTesting then
-                            ZSBT.StartContinuousTesting()
-                        end
-                    end
-                end,
-            },
-
             selectedAreaLabel = {
                 type   = "description",
                 name   = function()
@@ -6529,6 +6456,23 @@ local PET_CRIT_KEYS = {
 	petCritDamageSchoolColors=1,
 	petCritDamageScreenShake=1, petCritDamageScreenShakeAmp=1, petCritDamageScreenShakeDur=1,
 	petCritDamageScreenShakeStyle=1,
+}
+local PET_CRIT_IN_KEYS = {
+	petCritIncomingEnabled=1, petCritIncomingScrollArea=1,
+	petCritIncomingSticky=1, petCritIncomingStickyJiggle=1,
+	petCritIncomingFontEnabled=1, petCritIncomingFontFace=1,
+	petCritIncomingFontSize=1, petCritIncomingUseScale=1,
+	petCritIncomingAnim=1, petCritIncomingFontOutline=1, petCritIncomingFontScale=1,
+	petCritIncomingImpactFxHeader=1, petCritIncomingImpactFx=1, petCritIncomingImpactFxStyle=1,
+	petCritIncomingImpactFxScale=1, petCritIncomingImpactFxDur=1, petCritIncomingImpactFxAlpha=1,
+	petCritIncomingShockwaveIntensity=1, petCritIncomingIgniteIntensity=1,
+	petCritIncomingChromaticIntensity=1, petCritIncomingStompIntensity=1,
+	petCritIncomingScreenPunchIntensity=1, petCritIncomingShatterIntensity=1,
+	petCritIncomingAfterimageIntensity=1, petCritIncomingRumbleIntensity=1,
+	petCritIncomingColor=1,
+	petCritIncomingSchoolColors=1,
+	petCritIncomingScreenShake=1, petCritIncomingScreenShakeAmp=1, petCritIncomingScreenShakeDur=1,
+	petCritIncomingScreenShakeStyle=1,
 }
 local PET_BUCKET_KEYS = {
 	outgoing = {
@@ -6694,12 +6638,15 @@ end
 
 function ZSBT._harvestPetArgs(args)
 	ZSBT._combatBuckets.pets = {}
-	ZSBT._critBuckets.pets = { damage = {} }
+	ZSBT._critBuckets.pets = { damage = {}, incoming = {} }
 	local buckets = ZSBT._combatBuckets.pets
 	local strip = ZSBT._shellMode == true
 	for key, val in pairs(args) do
 		local lk = key:lower()
 		if lk:sub(1, 6) == "header" then
+			if strip then args[key] = nil end
+		elseif PET_CRIT_IN_KEYS[key] then
+			ZSBT._critBuckets.pets.incoming[key] = val
 			if strip then args[key] = nil end
 		elseif PET_CRIT_KEYS[key] then
 			ZSBT._critBuckets.pets.damage[key] = val
@@ -10356,12 +10303,252 @@ end
 -- TAB 6: PETS
 -- Pet damage display configuration.
 ------------------------------------------------------------------------
+-- Incoming pet crits get the same option surface as outgoing — the
+-- generator binds the standard crit-bucket controls to
+-- pets[bucketKey] under prefix-prefixed arg names so _harvestPetArgs
+-- splits them into Crits > Incoming Pet Crits.
+local function BuildPetCritArgs(prefix, bucketKey, animKind)
+	local function getB() return ZSBT.db.profile.pets[bucketKey] end
+	local function putB()
+		ZSBT.db.profile.pets[bucketKey] = ZSBT.db.profile.pets[bucketKey] or {}
+		return ZSBT.db.profile.pets[bucketKey]
+	end
+	local function getF() local b = getB(); return b and b.critFont end
+	local function putF()
+		local b = putB()
+		b.critFont = b.critFont or {}
+		return b.critFont
+	end
+	local function notify() LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT") end
+	local IMPACT = { Pow = true, Slam = true, ScreenPunch = true, Stomp = true, DropSlam = true }
+	local function anim() return critBucketAnim("pets", animKind) end
+	local function impactHidden() return not IMPACT[anim()] end
+	local function fxOff() local b = getB(); return not (b and b.impactFx == true) end
+	local function shakeOff() local b = getB(); return not (b and b.screenShake == true) end
+	local function fontOff() local f = getF(); return not (type(f) == "table" and f.enabled == true) end
+	local args = {}
+
+	args[prefix .. "Color"] = {
+		type = "color", name = L["Incoming Pet Crit Color"],
+		desc = L["Color for incoming pet damage crits."], order = 16,
+		disabled = function()
+			if ZSBT.db.profile.pets.enabled ~= true then return true end
+			local c = getB(); return c and c.useSchoolColors == true
+		end,
+		get = function()
+			local col = (getB() and getB().color) or ZSBT.db.profile.pets.incomingDamageCritColor
+			if type(col) ~= "table" then return 1, 0.8, 0.2 end
+			return col.r or 1, col.g or 0.8, col.b or 0.2
+		end,
+		set = function(_, r, g, b) putB().color = { r = r, g = g, b = b } end,
+	}
+	args[prefix .. "SchoolColors"] = {
+		type = "toggle", name = L["Inherit Damage School Colors"],
+		desc = L["Color incoming pet damage crits by damage school (Fire, Shadow, etc.) instead of the fixed crit color."],
+		order = 17, width = "full",
+		disabled = function() return ZSBT.db.profile.pets.enabled ~= true end,
+		get = function() local b = getB(); return b and b.useSchoolColors == true end,
+		set = function(_, v) putB().useSchoolColors = v and true or false; notify() end,
+	}
+	args[prefix .. "Enabled"] = {
+		type = "toggle", name = L["Route Incoming Pet Crits to a Different Scroll Area"],
+		desc = L["If enabled, incoming pet crits use the crit scroll area below."],
+		width = "full", order = 21,
+		get = function() local b = getB(); return b and b.enabled == true end,
+		set = function(_, v) putB().enabled = v and true or false end,
+	}
+	args[prefix .. "ScrollArea"] = {
+		type = "select", name = L["Pet Crit Scroll Area"],
+		desc = L["Scroll area to use for incoming pet crits when routing is enabled."],
+		order = 22, values = function() return ZSBT.GetScrollAreaNames() end,
+		disabled = function() local b = getB(); return not (b and b.enabled == true) end,
+		get = function()
+			local b = getB()
+			return (b and type(b.scrollArea) == "string" and b.scrollArea ~= "")
+				and b.scrollArea or "Pet Incoming"
+		end,
+		set = function(_, v) putB().scrollArea = v end,
+	}
+	args[prefix .. "Sticky"] = {
+		type = "toggle", name = L["Sticky Pet Crits (slightly bigger + longer)"],
+		desc = L["Makes incoming pet crits feel more impactful by slightly increasing size and on-screen duration."],
+		width = "full", order = 23,
+		get = function() local b = getB(); return b == nil or b.sticky ~= false end,
+		set = function(_, v) putB().sticky = v and true or false end,
+	}
+	args[prefix .. "StickyJiggle"] = {
+		type = "toggle", name = L["Sticky Jiggle (shake)"],
+		desc = L["When Sticky is enabled, also apply the shake/jiggle animation. Disable this if you want Sticky sizing/placement without shaking."],
+		width = "full", order = 24,
+		hidden = function()
+			local b = getB()
+			if not (b == nil or b.sticky ~= false) then return true end
+			return anim() ~= "Pow"
+		end,
+		get = function() local b = getB(); return b == nil or b.stickyJiggle ~= false end,
+		set = function(_, v) putB().stickyJiggle = v and true or false end,
+	}
+	args[prefix .. "FontEnabled"] = {
+		type = "toggle", name = L["Override Crit Font (Incoming Pet Crits)"],
+		desc = L["If enabled, incoming pet crits use this crit font instead of the Global Crit Font."],
+		order = 10, width = "full",
+		get = function() local f = getF(); return type(f) == "table" and f.enabled == true end,
+		set = function(_, v) putF().enabled = v and true or false; notify() end,
+	}
+	args[prefix .. "FontFace"] = {
+		type = "select", name = L["Crit Font Face"],
+		desc = L["Font used for incoming pet crits."], order = 11,
+		values = function() return ZSBT.BuildFontDropdown() end,
+		disabled = fontOff, hidden = fontOff,
+		get = function() local f = getF(); return (f and f.face) or "__use_master__" end,
+		set = function(_, v)
+			putF().face = (v ~= "__use_master__") and v or nil
+			notify()
+		end,
+	}
+	args[prefix .. "FontSize"] = {
+		type = "range", name = L["Crit Font Size"],
+		desc = L["Font size for incoming pet crit text."], order = 13,
+		min = ZSBT.FONT_SIZE_MIN, max = 48, step = 1,
+		disabled = function() local f = getF(); return type(f) == "table" and f.useScale == true end,
+		get = function() local f = getF(); return (f and f.size) or 28 end,
+		set = function(_, v) putF().size = v; notify() end,
+	}
+	args[prefix .. "UseScale"] = {
+		type = "toggle", name = L["Use Crit Scale (instead of fixed size)"],
+		desc = L["When enabled, incoming pet crit size is derived from your normal font size using Crit Scale."],
+		order = 12, width = "full",
+		get = function() local f = getF(); return f and f.useScale == true end,
+		set = function(_, v) putF().useScale = v and true or false; notify() end,
+	}
+	args[prefix .. "FontScale"] = {
+		type = "range", name = L["Crit Scale"],
+		desc = L["Scale multiplier vs normal font size."], order = 14,
+		min = 1.0, max = 3.0, step = 0.1,
+		disabled = function() local f = getF(); return not (type(f) == "table" and f.useScale == true) end,
+		get = function() local f = getF(); return (f and f.scale) or 1.5 end,
+		set = function(_, v) putF().scale = v; notify() end,
+	}
+	args[prefix .. "FontOutline"] = {
+		type = "select", name = L["Crit Outline"],
+		desc = L["Outline style for incoming pet crit text."], order = 15,
+		values = { None = "None", Thin = "Thin", Thick = "Thick", Monochrome = "Monochrome" },
+		get = function() local f = getF(); return (f and f.outline) or "Thick" end,
+		set = function(_, v) putF().outline = v; notify() end,
+	}
+	args[prefix .. "Anim"] = {
+		type = "select", name = L["Crit Animation"],
+		desc = L["Choose how incoming pet crits animate. Pow/Slam/Shockwave/Ignite/Chromatic/Stomp/ScreenPunch/Shatter/Afterimage/Rumble are centered (sticky-style). Use Scroll Area Animation makes crits follow the scroll area's normal flow."],
+		order = 25,
+		values = { Pow = L["Pow (Sticky)"], Slam = L["Slam (Impact)"], Shockwave = "Shockwave", Ignite = "Ignite", Chromatic = "Chromatic", Stomp = "Stomp", ScreenPunch = "ScreenPunch", Shatter = "Shatter", Afterimage = "Afterimage", Rumble = "Rumble", Area = L["Use Scroll Area Animation"] },
+		get = anim,
+		set = function(_, v) putF().anim = v; notify() end,
+	}
+	args[prefix .. "ImpactFxHeader"] = {
+		type = "header", name = L["Impact FX"], order = 34, hidden = impactHidden,
+	}
+	args[prefix .. "ImpactFx"] = {
+		type = "toggle", name = L["Impact FX (Crack + Flash)"],
+		desc = L["Incoming pet crits pop a screen-crack or splatter decal and flash at the moment of impact."],
+		order = 35, width = "full", hidden = impactHidden,
+		get = function() local b = getB(); return b and b.impactFx == true end,
+		set = function(_, v) putB().impactFx = v and true or false; notify() end,
+	}
+	args[prefix .. "ImpactFxStyle"] = {
+		type = "select", name = L["Impact FX Style"],
+		desc = L["Which decal appears at the moment of impact."],
+		order = 36, hidden = impactHidden, disabled = fxOff,
+		values = { crack = L["Screen Crack"], blood = L["Blood Splatter"], school = L["School Themed"], shadow = L["Corruption"], frost = L["Snowflakes"], embers = L["Embers"], arcane = L["Arcane Motes"], holy = L["Glow & Sparkles"], nature = L["Leaves"] },
+		get = function() local b = getB(); return (b and b.impactFxStyle) or "crack" end,
+		set = function(_, v)
+			putB().impactFxStyle = (v == "blood" or v == "school" or v == "shadow" or v == "frost" or v == "embers" or v == "arcane" or v == "holy" or v == "nature") and v or "crack"
+		end,
+	}
+	args[prefix .. "ImpactFxScale"] = {
+		type = "range", name = L["Impact FX Scale"],
+		desc = L["Size of the decal relative to the crit text."],
+		order = 37, min = 0.5, max = 3.0, step = 0.05,
+		hidden = impactHidden, disabled = fxOff,
+		get = function() local b = getB(); return (b and b.impactFxScale) or 1.0 end,
+		set = function(_, v) putB().impactFxScale = v end,
+	}
+	args[prefix .. "ImpactFxDur"] = {
+		type = "range", name = L["Impact FX Duration"],
+		desc = L["How long the decal lingers before fading out."],
+		order = 38, min = 0.3, max = 3.0, step = 0.1,
+		hidden = impactHidden, disabled = fxOff,
+		get = function() local b = getB(); return (b and b.impactFxDur) or 1.3 end,
+		set = function(_, v) putB().impactFxDur = v end,
+	}
+	args[prefix .. "ImpactFxAlpha"] = {
+		type = "range", name = L["Impact FX Opacity"],
+		desc = L["Peak darkness of the decal."],
+		order = 39, min = 0.1, max = 1.0, step = 0.05,
+		hidden = impactHidden, disabled = fxOff,
+		get = function() local b = getB(); return (b and b.impactFxAlpha) or 0.95 end,
+		set = function(_, v) putB().impactFxAlpha = v end,
+	}
+	args[prefix .. "ScreenShake"] = {
+		type = "toggle", name = L["Screen Shake"],
+		desc = L["Incoming pet crits jolt the camera at the moment of impact — a small decaying yaw shake."],
+		order = 40, width = "full",
+		get = function() local b = getB(); return b and b.screenShake == true end,
+		set = function(_, v) putB().screenShake = v and true or false; notify() end,
+	}
+	args[prefix .. "ScreenShakeAmp"] = {
+		type = "range", name = L["Shake Strength"],
+		desc = L["Camera yaw amplitude in degrees — keep it low so it never fights mouse-look."],
+		order = 41, min = 0.1, max = 2.0, step = 0.05, disabled = shakeOff,
+		get = function() local b = getB(); return (b and b.screenShakeAmp) or 1.0 end,
+		set = function(_, v) putB().screenShakeAmp = v end,
+	}
+	args[prefix .. "ScreenShakeDur"] = {
+		type = "range", name = L["Shake Duration"],
+		desc = L["How long each crit's camera shake lasts."],
+		order = 42, min = 0.1, max = 0.6, step = 0.05, disabled = shakeOff,
+		get = function() local b = getB(); return (b and b.screenShakeDur) or 0.25 end,
+		set = function(_, v) putB().screenShakeDur = v end,
+	}
+	args[prefix .. "ScreenShakeStyle"] = {
+		type = "select", name = L["Shake Style"],
+		desc = L["Rumble is the classic left-right wobble. Jolt is a single punch that springs back. Shudder is a noisy vibration. Kick dips the camera downward at impact."],
+		order = 40.5, disabled = shakeOff,
+		values = { rumble = L["Rumble"], jolt = L["Jolt"], shudder = L["Shudder"], kick = L["Kick"] },
+		get = function() local b = getB(); return (b and b.screenShakeStyle) or "rumble" end,
+		set = function(_, v) putB().screenShakeStyle = v end,
+	}
+
+	local INTENSITY = {
+		{ "ShockwaveIntensity",   "Shockwave",   "Shockwave Intensity",   26 },
+		{ "IgniteIntensity",      "Ignite",      "Ignite Intensity",      27 },
+		{ "ChromaticIntensity",   "Chromatic",   "Chromatic Intensity",   28 },
+		{ "StompIntensity",       "Stomp",       "Stomp Intensity",       29 },
+		{ "ScreenPunchIntensity", "ScreenPunch", "ScreenPunch Intensity", 30 },
+		{ "ShatterIntensity",     "Shatter",     "Shatter Intensity",     31 },
+		{ "AfterimageIntensity",  "Afterimage",  "Afterimage Intensity",  32 },
+		{ "RumbleIntensity",      "Rumble",      "Rumble Intensity",      33 },
+	}
+	for _, d in ipairs(INTENSITY) do
+		local argName, animId, label, ord = d[1], d[2], d[3], d[4]
+		local field = argName:sub(1, 1):lower() .. argName:sub(2)
+		args[prefix .. argName] = {
+			type = "range", name = L[label], order = ord,
+			min = 0, max = 3.0, step = 0.1,
+			hidden = function() return anim() ~= animId end,
+			get = function()
+				local f = getF()
+				if type(f) == "table" and type(f[field]) == "number" then return f[field] end
+				local gf = ZSBT.db.profile.general and ZSBT.db.profile.general.critFont
+				return (type(gf) == "table" and type(gf[field]) == "number") and gf[field] or 1.0
+			end,
+			set = function(_, v) putF()[field] = v; notify() end,
+		}
+	end
+	return args
+end
+
 function ZSBT.BuildTab_Pets()
-    return {
-        type  = "group",
-		name  = L["Pets"],
-        order = 6,
-        args  = ZSBT._harvestPetArgs({
+	local args = {
             headerPets = {
                 type  = "header",
                 name  = L["Outgoing Pet Damage"],
@@ -11202,7 +11389,18 @@ function ZSBT.BuildTab_Pets()
                 order    = 21,
                 fontSize = "medium",
             },
-        }),
+    }
+	-- Incoming pet crits share the outgoing crit option surface; the
+	-- generator binds it to pets.critIncoming — harvested to Crits >
+	-- Incoming Pet Crits via PET_CRIT_IN_KEYS.
+	for k, v in pairs(BuildPetCritArgs("petCritIncoming", "critIncoming", "pet_in")) do
+		args[k] = v
+	end
+    return {
+        type  = "group",
+		name  = L["Pets"],
+        order = 6,
+        args  = ZSBT._harvestPetArgs(args),
     }
 end
 

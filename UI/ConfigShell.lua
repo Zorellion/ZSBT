@@ -92,12 +92,32 @@ local pageWidgets = {}
 local pageFed = {}
 local activePage
 local registeredApps = {}
+local ensurePage -- forward-declared: requestActivePageRefed calls it
 
 ------------------------------------------------------------------------
 -- NotifyChange fan-out: arg set() functions call NotifyChange("ZSBT"),
 -- but page widgets live under ZSBT_pg_* app names. Fan "ZSBT" out to
 -- every registered page app so hidden/disabled/order deps refresh.
 ------------------------------------------------------------------------
+-- Embedded ACD:Open feeds don't re-feed on NotifyChange the way
+-- standalone dialog groups do, so a lock/selection change made from
+-- on-screen controls left the page stale (e.g. the button still read
+-- "Lock Scroll Areas" after locking via the nav bar). Re-feeding the
+-- active page rebuilds it — debounced so slider drags rebuild once, not
+-- per step.
+local refedPending = false
+local function requestActivePageRefed()
+	if refedPending then return end
+	refedPending = true
+	C_Timer.After(0.15, function()
+		refedPending = false
+		if frame and frame:IsShown() and activePage and pageFed[activePage] then
+			pageFed[activePage] = nil
+			ensurePage(activePage)
+		end
+	end)
+end
+
 local function installNotifyFanout()
 	if not ACR or ACR._zsbtShellFanout then return end
 	ACR._zsbtShellFanout = true
@@ -108,6 +128,7 @@ local function installNotifyFanout()
 			for app in pairs(registeredApps) do
 				orig(self, app)
 			end
+			requestActivePageRefed()
 		end
 	end
 end
@@ -1515,7 +1536,7 @@ end
 -- so pages match the classic UI's look. FeedGroup wraps it in a
 -- ScrollFrame automatically (it is not InlineGroup/SimpleGroup).
 ------------------------------------------------------------------------
-local function ensurePage(id)
+ensurePage = function(id)
 	local pf = pageFrames[id]
 	if not (pf and ACD and AceGUI) then return end
 	if pageFed[id] then return end

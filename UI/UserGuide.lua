@@ -200,14 +200,16 @@ Set an area's **Anchor** to **Target nameplate** and each outgoing hit, heal or 
 
 **Settings For: Nameplate / Screen (fallback)** chooses which of the area's two independent setting sets the Geometry, Font Override and Layout & Animation controls edit. The nameplate set is used when text is drawn on a plate; the screen set is used when no plate exists. Changing one never affects the other.
 
-**Open Nameplate Editor** hides the config window and shows a mock nameplate with every nameplate-anchored area attached to it:
+**Unlock Scroll Areas** shows draggable frames for every scroll area — drag to reposition, then lock to save. Nameplate-anchored areas appear there labelled "(screen fallback)" since this view edits their screen positions.
 
-- Drag the mock plate to move the preview.
-- Drag a box to position it. Dropping it fully above, below, left or right of the plate attaches it to that edge; overlapping the plate centers it on the plate.
-- Drag a box's corner grip to resize it (this turns off **Match Nameplate Width**).
-- Click **Done** to close the editor and return to the config.
+While unlocked, a bar at the top of the screen holds all the editor controls:
 
-**Unlock Scroll Areas** only edits screen positions; nameplate-anchored areas appear there labelled "(screen fallback)".
+- **Lock Scroll Areas** closes the editor.
+- **Show/Hide Nameplate Editor** toggles a mock nameplate with every nameplate-anchored area's scroll box attached to it, alongside the normal screen frames. Drag the mock plate to move the preview; drag a box to attach it above, below, left, right or centered on the plate; drag a box's corner grip to resize (this turns off **Match Nameplate Width**).
+- **Test Selected** fires test events into the currently selected area; **Test Crit** fires crits; **Test All** starts/stops a repeating animation loop on every area.
+- **Show/Hide Grid** overlays an alignment grid; **Snap: On/Off** makes dragged areas snap to the grid lines.
+
+Clicking any scroll-area frame or nameplate box selects that area in the options panel, so its settings are ready to edit.
 
 ## Combat Text]==],
 
