@@ -4420,21 +4420,13 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
     tex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
     grip.tex = tex
 
-    grip:SetScript("OnMouseDown", function(_, button)
-        if button ~= "LeftButton" then return end
-        -- Pin TOPLEFT before sizing: the frame's CENTER anchor would fight
-        -- StartSizing's own pin and inflate the frame on every click.
-        local l, b = frame:GetLeft(), frame:GetBottom()
-        if l and b then
-            frame:ClearAllPoints()
-            frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l, b)
-        end
-        frame:StartSizing("BOTTOMRIGHT")
-    end)
-    grip:SetScript("OnMouseUp", function(_, button)
-        if button ~= "LeftButton" then return end
-        frame:StopMovingOrSizing()
-
+    -- Delta-based sizing (same pattern as the nameplate boxes): pull
+    -- right = wider, pull down = taller, TOPLEFT stays pinned.
+    -- StartSizing is avoided deliberately — its interactive mode keeps
+    -- tracking the cursor if the release lands off the 16px grip, which
+    -- read as the frame "jumping around" on later clicks. The OnUpdate
+    -- also self-terminates on release for the same reason.
+    local function commitResize()
         local w, h = frame:GetSize()
         w = math.floor((tonumber(w) or 0) + 0.5)
         h = math.floor((tonumber(h) or 0) + 0.5)
@@ -4470,6 +4462,44 @@ local function CreateAreaFrame(areaName, areaData, colorIdx)
             end
         end
         LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+    end
+
+    grip:SetScript("OnMouseDown", function(_, button)
+        if button ~= "LeftButton" then return end
+        local l0, t0 = frame:GetLeft(), frame:GetTop()
+        local w0, h0 = frame:GetWidth(), frame:GetHeight()
+        if not (l0 and t0 and w0 and h0) then return end
+        -- Pin the top-left corner once: TOPLEFT needs the TOP edge
+        -- (GetBottom would drop the frame by its own height). From here
+        -- SetSize grows the rect down-right under the cursor.
+        frame:ClearAllPoints()
+        frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l0, t0)
+        local sc = frame:GetEffectiveScale() or 1
+        local cx0, cy0 = GetCursorPosition()
+        cx0, cy0 = cx0 / sc, cy0 / sc
+        local minW = (ZSBT and ZSBT.SCROLL_WIDTH_MIN) or 50
+        local minH = (ZSBT and ZSBT.SCROLL_HEIGHT_MIN) or 50
+        local maxW = (ZSBT and ZSBT.SCROLL_WIDTH_MAX) or 800
+        local maxH = (ZSBT and ZSBT.SCROLL_HEIGHT_MAX) or 800
+        grip:SetScript("OnUpdate", function()
+            if not IsMouseButtonDown("LeftButton") then
+                grip:SetScript("OnUpdate", nil)
+                commitResize()
+                return
+            end
+            local cx, cy = GetCursorPosition()
+            cx, cy = cx / sc, cy / sc
+            local w = math.floor(math.max(minW, math.min(maxW, w0 + (cx - cx0))) + 0.5)
+            local h = math.floor(math.max(minH, math.min(maxH, h0 + (cy0 - cy))) + 0.5)
+            frame:SetSize(w, h)
+        end)
+    end)
+    grip:SetScript("OnMouseUp", function(_, button)
+        if button ~= "LeftButton" then return end
+        if grip:GetScript("OnUpdate") then
+            grip:SetScript("OnUpdate", nil)
+            commitResize()
+        end
     end)
 
     frame:Show()

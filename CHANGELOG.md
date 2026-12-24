@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.3.1
+- Fixed a client crash (ERROR #132) during loading screens (dungeon queue pops, M+ entry): the async spellbook scan's C_Timer pump kept resuming its coroutine mid-load, calling C_SpellBook APIs while the client tears down and repopulates book data. Scans are now suspended between LOADING_SCREEN_ENABLED and LOADING_SCREEN_DISABLED — an in-flight coroutine is aborted on entry, queued scans wait out the load, and a fresh scan runs after (PLAYER_ENTERING_WORLD is a fallback clear). ensureScanned also no longer force-scans mid-load; lookups return nil until the post-load rescan.
+- Outgoing pet crit settings now apply to merged pet damage: the merge bucket never recorded isCrit/school, so every merged pet crit emitted unflagged and skipped the whole crit stack (color, sticky, routing, crit font). Crit contributors now flag the merge, and merged crits honor the school-colors toggle like per-hit crits.
+- Incoming Pet Crits settings now cover heals landing on the pet too: pet_heal crits had no font-resolution branch (always used the global crit font) and no sticky/routing application in the emit path. pet_heal now resolves through pets.critIncoming and gets the same sticky/scroll-area options as incoming pet damage crits.
+- Registered three new fonts with LibSharedMedia: Af Pepsi, Soda Shake, Wicked Mouse.
+- Unlock-mode scroll area resize no longer uses StartSizing: the grip now does cursor-delta resizing (TOPLEFT pinned, same as the nameplate boxes) and self-terminates on button release — StartSizing kept tracking the mouse when the release landed off the 16px grip, which read as the frame jumping around on subsequent interactions. Also fixed the TOPLEFT re-pin using the bottom edge (GetBottom) instead of the top (GetTop), which dropped the frame by its own height on every grip click.
+- Profile export now serializes only the diff vs shipped defaults — import reconstructs the complete profile (defaults + changes), so the string stays a true full-config export while carrying only what was actually changed. Cleared tables round-trip via a sentinel; deflate level raised to 9.
+
+- Profile export strings are now DEFLATE-compressed via vendored LibDeflate and printable-encoded (new ZSBT2: format) — roughly 10x shorter than the previous uncompressed hex export. Import accepts ZSBT2:, legacy ZSBT1:, and raw serializer strings unchanged.
+
 ## 4.3.0
 
 - Test sample texts now mirror live event formatting exactly: amounts respect general.numberFormat (no fake commas), outgoing appends spell names only when showSpellNames is on (after the amount), incoming carries no names, pet outgoing labels follow the aggregation mode (spell name/pet name/"Pet"/bare), incoming pet damage shows "-amount" and pet heals "+amount name". Crit samples no longer wear invented *decorations*.

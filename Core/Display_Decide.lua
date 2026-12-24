@@ -160,9 +160,10 @@ local function ResolveCritFont(meta)
                 critConf = cf
             end
         end
-    elseif meta and meta.kind == "pet_in_damage" then
-        -- Incoming pet crits (damage to your pet): dedicated bucket at
-        -- pets.critIncoming.critFont (Crits > Incoming Pet Crits).
+    elseif meta and (meta.kind == "pet_in_damage" or meta.kind == "pet_heal") then
+        -- Incoming pet crits — damage landing on your pet AND heals
+        -- landing on it: dedicated bucket at pets.critIncoming.critFont
+        -- (Crits > Incoming Pet Crits).
         local pc = profile.pets and profile.pets.critIncoming
         local cf = pc and pc.critFont
         if type(cf) == "table" then

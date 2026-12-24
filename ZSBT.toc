@@ -8,11 +8,11 @@
 
 ## Author: Zorellion
 
-## Version: 4.3.0
+## Version: 4.3.1
 
 ## SavedVariables: ZSBTDB
 
-## OptionalDeps: Ace3, LibSharedMedia-3.0
+## OptionalDeps: Ace3, LibSharedMedia-3.0, LibDeflate
 
 
 
@@ -49,6 +49,8 @@ libs\AceConfig-3.0\AceConfigDialog-3.0.lua
 libs\AceConfig-3.0\AceConfig-3.0.lua
 
 libs\AceSerializer-3.0\AceSerializer-3.0.lua
+
+libs\LibDeflate\LibDeflate.lua
 
 libs\LibSharedMedia-3.0\LibSharedMedia-3.0.lua
 

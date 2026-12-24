@@ -867,6 +867,16 @@ end
 function Spellbook:_pumpScan()
 	local co = self._scanCo
 	if not co then return end
+	if scanFrame and scanFrame._loading then
+		-- A loading screen can tear down and repopulate the
+		-- C_SpellBook data mid-scan; resuming here calls into it
+		-- while it's inconsistent (client crash, not a Lua error —
+		-- pcall cannot guard it). Drop the in-flight scan and let
+		-- LOADING_SCREEN_DISABLED re-queue a fresh one.
+		self._scanCo = nil
+		scanFrame._dirty = true
+		return
+	end
 	local _perf = ZSBT.Perf
 	local _pt0 = _perf and _perf.on and _perf.t()
 	self._scanAsync = true
@@ -888,7 +898,9 @@ function Spellbook:_pumpScan()
 end
 
 local function ensureScanned(self)
-	if not self._scanned then self:Scan() end
+	-- Mid-load the book is unsafe to enumerate; callers get nil
+	-- lookups until the post-load rescan lands.
+	if not self._scanned and not (scanFrame and scanFrame._loading) then self:Scan() end
 end
 
 -- Derived record for a spellId the player currently knows, or nil.
@@ -1001,12 +1013,23 @@ if frame then
 	}) do
 		pcall(frame.RegisterEvent, frame, ev)
 	end
+	-- Loading boundaries: scans and the pump chain are unsafe inside
+	-- them (see _pumpScan). ENABLED aborts any in-flight scan;
+	-- DISABLED re-queues a fresh one for the new zone's book.
+	pcall(frame.RegisterEvent, frame, "LOADING_SCREEN_ENABLED")
+	pcall(frame.RegisterEvent, frame, "LOADING_SCREEN_DISABLED")
+	-- Fallback clear: every zone load ends with PEW, so the flag can
+	-- never stick even if DISABLED is somehow not delivered.
+	pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
 	-- The book is a knowledge source, not a fight-critical structure:
 	-- a mid-combat book change (shapeshift SPELLS_CHANGED) must not run
 	-- a ~40ms scan inside the fight. Defer to out-of-combat; regen
 	-- re-fires the attempt, and the chunked scan keeps even that cheap.
 	local function scanAttempt()
 		if not frame._dirty then return end
+		-- Mid-load the book is unreliable; _dirty stays set and
+		-- LOADING_SCREEN_DISABLED re-queues the attempt.
+		if frame._loading then return end
 		if InCombatLockdown and InCombatLockdown() then return end
 		-- A mid-flight job re-queues itself when it finishes; clearing
 		-- dirty here would drop the event it hasn't seen yet.
@@ -1020,7 +1043,22 @@ if frame then
 		end
 	end
 	scanFrame = frame
-	frame:SetScript("OnEvent", function(self)
+	frame:SetScript("OnEvent", function(self, event)
+		if event == "LOADING_SCREEN_ENABLED" then
+			self._loading = true
+			self._dirty = true
+			-- Abort an in-flight scan now; a pending pump callback
+			-- no-ops on the nil _scanCo.
+			if Spellbook._scanCo then Spellbook._scanCo = nil end
+			return
+		end
+		if event == "LOADING_SCREEN_DISABLED"
+			or (event == "PLAYER_ENTERING_WORLD" and self._loading) then
+			self._loading = nil
+			self._dirty = true
+			if queueScanAttempt then queueScanAttempt() end
+			return
+		end
 		self._dirty = true
 		if queueScanAttempt then queueScanAttempt() end
 	end)

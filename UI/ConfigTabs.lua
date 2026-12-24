@@ -13053,14 +13053,75 @@ local function HexDecode(hex)
 	return table.concat(out)
 end
 
+-- Diff the live profile against the shipped defaults so the export
+-- string only carries what the player actually changed. Import
+-- rebuilds the full profile (defaults + diff), so nothing is lost —
+-- the string just stops paying for hundreds of untouched options.
+local function ProfileDiff(cur, def)
+    local out = nil
+    for k, v in pairs(cur) do
+        local d = (type(def) == "table") and def[k] or nil
+        if type(v) == "table" and type(d) == "table" then
+            if next(v) == nil then
+                -- Player emptied a table the defaults populate — the
+                -- sentinel is the only way the emptiness survives
+                -- the round trip.
+                if next(d) ~= nil then
+                    out = out or {}
+                    out[k] = { __zsbtEmpty = true }
+                end
+            else
+                local sub = ProfileDiff(v, d)
+                if sub ~= nil then
+                    out = out or {}
+                    out[k] = sub
+                end
+            end
+        elseif d == nil or v ~= d then
+            out = out or {}
+            out[k] = v
+        end
+    end
+    return out
+end
+
+-- Rebuild a complete profile: defaults with the diff applied on top.
+local function ApplyProfileDiff(base, diff)
+    for k, v in pairs(diff) do
+        if type(v) == "table" and v.__zsbtEmpty == true then
+            base[k] = {}
+        elseif type(v) == "table" and type(base[k]) == "table" then
+            ApplyProfileDiff(base[k], v)
+        else
+            base[k] = v
+        end
+    end
+end
+
+local function DeepCopyTable(src, dest)
+    dest = dest or {}
+    for k, v in pairs(src) do
+        if type(v) == "table" then
+            dest[k] = DeepCopyTable(v, dest[k])
+        else
+            dest[k] = v
+        end
+    end
+    return dest
+end
+
 local function BuildSharePayloadFromProfile(profile)
     if type(profile) ~= "table" then return nil end
+
+    local defaults = ZSBT.DEFAULTS and ZSBT.DEFAULTS.profile
+    local diff = ProfileDiff(profile, defaults) or {}
 
     local payload = {
         _zsbt = "share",
         ver = 1,
+        diff = true,
         addonVersion = ZSBT.VERSION,
-        profile = profile,
+        profile = diff,
     }
     return payload
 end
@@ -13108,12 +13169,29 @@ function ZSBT.BuildTab_Profiles()
                     local ok, serialized = pcall(function()
                         return AceSerializer:Serialize(payload)
                     end)
-                    if ok and type(serialized) == "string" and serialized ~= "" then
-                        -- Encode to a printable string for AceGUI multiline inputs / clipboard friendliness
+                    if not (ok and type(serialized) == "string" and serialized ~= "") then
+                        profileStatus = L["|cFFFF4444Serialization failed.|r"]
+                        LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+                        return
+                    end
+
+                    local LibDeflate = LibStub("LibDeflate", true)
+                    if LibDeflate then
+                        -- Deflate + printable encode: ~10x shorter than the
+                        -- legacy hex form on repetitive serializer text.
+                        local compressed = LibDeflate:CompressDeflate(serialized, { level = 9 })
+                        local printable = compressed and LibDeflate:EncodeForPrint(compressed)
+                        if printable and printable ~= "" then
+                            profileText = "ZSBT2:" .. printable
+                            profileStatus = L["|cFF00CC66Profile exported! Copy the text below.|r"]
+                        else
+                            profileStatus = L["|cFFFF4444Compression failed.|r"]
+                        end
+                    else
+                        -- No LibDeflate (broken install): legacy hex export
+                        -- still produces a valid, if bulky, string.
                         profileText = "ZSBT1:" .. HexEncode(serialized)
                         profileStatus = L["|cFF00CC66Profile exported! Copy the text below.|r"]
-                    else
-                        profileStatus = L["|cFFFF4444Serialization failed.|r"]
                     end
                     LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
                 end,
@@ -13138,14 +13216,27 @@ function ZSBT.BuildTab_Profiles()
                     end
 
                     local importStr = profileText
-                    if type(importStr) == "string" and importStr:sub(1, 6) == "ZSBT1:" then
-                        local decoded = HexDecode(importStr:sub(7))
-                        if not decoded then
-                            profileStatus = L["|cFFFF4444Invalid ZSBT1 string (decode failed).|r"]
-                            LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
-                            return
+                    if type(importStr) == "string" then
+                        local trimmed = importStr:gsub("^%s+", ""):gsub("%s+$", "")
+                        if trimmed:sub(1, 6) == "ZSBT2:" then
+                            local LibDeflate = LibStub("LibDeflate", true)
+                            local decoded = LibDeflate and LibDeflate:DecodeForPrint(trimmed:sub(7))
+                            local inflated = decoded and LibDeflate:DecompressDeflate(decoded)
+                            if not inflated then
+                                profileStatus = L["|cFFFF4444Invalid ZSBT2 string (decode failed).|r"]
+                                LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+                                return
+                            end
+                            importStr = inflated
+                        elseif trimmed:sub(1, 6) == "ZSBT1:" then
+                            local decoded = HexDecode(trimmed:sub(7))
+                            if not decoded then
+                                profileStatus = L["|cFFFF4444Invalid ZSBT1 string (decode failed).|r"]
+                                LibStub("AceConfigRegistry-3.0"):NotifyChange("ZSBT")
+                                return
+                            end
+                            importStr = decoded
                         end
-                        importStr = decoded
                     end
 
                     local ok, data = AceSerializer:Deserialize(importStr)
@@ -13161,7 +13252,20 @@ function ZSBT.BuildTab_Profiles()
                                 return
                             end
                             if type(data.profile) == "table" then
-                                importedProfile = data.profile
+                                if data.diff == true then
+                                    -- Diff export: rebuild the complete
+                                    -- profile (defaults + changes).
+                                    local defaults = ZSBT.DEFAULTS and ZSBT.DEFAULTS.profile
+                                    if type(defaults) == "table" then
+                                        local merged = DeepCopyTable(defaults)
+                                        ApplyProfileDiff(merged, data.profile)
+                                        importedProfile = merged
+                                    else
+                                        importedProfile = data.profile
+                                    end
+                                else
+                                    importedProfile = data.profile
+                                end
                                 importKind = "share"
                             end
                         elseif data._zsbt == nil and data.ver == nil then

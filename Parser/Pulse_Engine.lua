@@ -533,7 +533,14 @@ function Engine:_flushPetMerge(t)
 	local color
 	local baseCol = petConf and petConf.outgoingDamageColor
 	local critCol = (petCrit and petCrit.color) or (petConf and petConf.outgoingCritColor)
-	if pm.isCrit and type(critCol) == "table" then
+	-- Crit school-colors win over the fixed crit color, same precedence
+	-- as the per-hit path.
+	local critSchool = (pm.isCrit == true and petCrit
+		and petCrit.useSchoolColors == true)
+		and ZSBT.SchoolColorFromMask(pm.school) or nil
+	if pm.isCrit and critSchool then
+		color = critSchool
+	elseif pm.isCrit and type(critCol) == "table" then
 		color = { r = critCol.r or 1, g = critCol.g or 1, b = critCol.b or 0 }
 	elseif (not pm.isCrit) and type(baseCol) == "table" then
 		color = { r = baseCol.r or 1, g = baseCol.g or 1, b = baseCol.b or 1 }
@@ -1394,6 +1401,23 @@ function Engine:flushBucket()
 							color = _PET_HEAL_COLOR_BASE
 						end
 						local meta = { kind = "pet_heal", isCrit = sample.isCrit == true, traceId = sample.traceId, unit = sample.unit, anchorPlate = sample.anchorPlate }
+						-- Heal crits on the pet use the same incoming crit
+						-- bucket as pet_in_damage (sticky + optional routing).
+						local petCritIn = petConf and petConf.critIncoming
+						if sample.isCrit == true and type(petCritIn) == "table" then
+							if petCritIn.sticky ~= false then
+								meta.stickyCrit = true
+								meta.stickyJiggle = (petCritIn.stickyJiggle ~= false)
+								meta.stickyScale = 1.12
+								meta.stickyDurationMult = 1.25
+							end
+							local forceInline = prof and prof.general and prof.general.forceCritsInline == true
+							if (not forceInline) and petCritIn.enabled == true
+								and type(petCritIn.scrollArea) == "string" and petCritIn.scrollArea ~= "" then
+								area = petCritIn.scrollArea
+								meta.critRouted = true
+							end
+						end
 						if ZSBT.Core and ZSBT.Core.Display and ZSBT.Core.Display.Emit then
 							ZSBT.Core.Display:Emit(area, text, color, meta)
 						elseif ZSBT.DisplayText then
@@ -1525,6 +1549,18 @@ function Engine:flushBucket()
 										pm.active = true
 										pm.sum = (pm.sum or 0) + val
 										pm.count = (pm.count or 0) + 1
+										-- Any crit contributor flags the merge a
+										-- crit; the crit's own school wins for
+										-- crit school-coloring (first-seen
+										-- otherwise, mirroring sidSeen).
+										if sample.isCrit == true then
+											pm.isCrit = true
+											if type(sample.schoolMask) == "number" then
+												pm.school = sample.schoolMask
+											end
+										elseif pm.school == nil and type(sample.schoolMask) == "number" then
+											pm.school = sample.schoolMask
+										end
 										-- Merge victims: keep the unit only while
 										-- every contributor agrees — mixed-victim
 										-- merges anchor to the fallback instead.
