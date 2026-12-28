@@ -1142,6 +1142,22 @@ local function suppressEraCombatTextGlobal()
 	setEraGlobal("SHOW_COMBAT_TEXT", "0")
 end
 
+-- Zero the master gate AND every per-category era global. Era-style
+-- clients gate the CombatText frame's OnEvent on these globals rather
+-- than IsVisible, so frame-hiding alone does NOT cover the synchronous
+-- Settings-callback CT_UPDATE flush a SetCVar write can fire under our
+-- taint. Call before any cvar write block; intended per-category state
+-- is re-armed afterwards via setEraGlobalSet/restoreEraGlobals.
+local function suppressAllEraGlobals()
+	suppressEraCombatTextGlobal()
+	for _, names in ipairs({
+		ERA_GLOBAL_INCOMING_DAMAGE, ERA_GLOBAL_REACTIVES,
+		ERA_GLOBAL_XP_REP_HONOR, ERA_GLOBAL_RESOURCE_GAINS,
+	}) do
+		for _, name in ipairs(names) do setEraGlobal(name, "0") end
+	end
+end
+
 -- The live kill switch on newer clients: CombatText's OnEvent bails on
 -- "not self:IsVisible()", so Hide/Show toggles rendering instantly with
 -- no reload and without touching the feed CVars. Show only restores
@@ -1210,10 +1226,26 @@ local function cvarsLookSuppressed()
         or (heal2 == "0")
 end
 
+-- CombatText taint watch state (diagnostic). Capture machinery lives
+-- further down; the table itself must predate the FCT functions that
+-- flag it — see the watch block after cvarWatchFrame.
+local fctWatch = {
+	inFCTWrite = nil,        -- "apply"|"suppress"|"restore" during a write window
+	lastApplyTrigger = nil,  -- event (or "direct") that ran the last apply
+	lastApplyAt = 0,
+	_pendingTrigger = nil,
+	captures = {},
+	_lastAlive = nil,
+	_lastCapSig = nil,
+	_lastCapAt = 0,
+}
+ZSBT._fctWatch = fctWatch
+
 function Core:SuppressBlizzardFCT()
     snapshotBlizzardFCTCVarsOnce()
     snapshotCombatTextFramesOnce()
     snapshotCombatTextAddFnsOnce()
+	fctWatch.inFCTWrite = "suppress"
 
 	-- Hide BEFORE any cvar writes: writing enableFloatingCombatText runs
 	-- Blizzard's Settings callback inside our tainted C++ dispatch — it
@@ -1222,6 +1254,9 @@ function Core:SuppressBlizzardFCT()
 	-- hidden frame's OnEvent early-returns before any secret compares, so
 	-- tainted dispatches during the writes below are harmless.
 	setCombatTextFramesHidden(true)
+	-- Same coverage for the era gate: OnEvent checks SHOW_COMBAT_TEXT,
+	-- not IsVisible — zero it before the writes, not after.
+	suppressAllEraGlobals()
 
     for _, cvar in ipairs(BLIZZARD_FCT_CVARS) do
         trySetCVar(cvar, "0")
@@ -1242,13 +1277,8 @@ function Core:SuppressBlizzardFCT()
     -- also replaces the tainted registrations the cvar writes stamped.
     suppressCombatTextFrames()
 
-	-- Era global path + client refresh, then re-suppress in case the
-	-- refresh re-registered the frame (see ApplyBlizzardFCTCVars).
-	suppressEraCombatTextGlobal()
-	setEraGlobalSet(ERA_GLOBAL_INCOMING_DAMAGE, true)
-	setEraGlobalSet(ERA_GLOBAL_REACTIVES, true)
-	setEraGlobalSet(ERA_GLOBAL_XP_REP_HONOR, true)
-	setEraGlobalSet(ERA_GLOBAL_RESOURCE_GAINS, true)
+	-- Client refresh (era globals already zeroed above), then re-suppress
+	-- in case the refresh re-registered the frame (see ApplyBlizzardFCTCVars).
 	refreshBlizzardCombatText()
 	suppressCombatTextFrames()
 	setCombatTextFramesHidden(true)
@@ -1263,6 +1293,7 @@ function Core:SuppressBlizzardFCT()
     end
     local st = getFCTStateTable()
     if st then st.worldTextMinimized = true end
+	fctWatch.inFCTWrite = nil
 end
 
 -- Reset one CVar to the client's own default (GetCVarDefault), falling
@@ -1307,6 +1338,7 @@ function Core:RestoreBlizzardFCT(force)
         and st.suppressedByZSBT ~= true and st.hasBackup ~= true then
         return false
     end
+	fctWatch.inFCTWrite = "restore"
 
 	-- Close the flush window for the cvar writes below: writing
 	-- enableFloatingCombatText fires Blizzard's Settings callback inside
@@ -1315,6 +1347,10 @@ function Core:RestoreBlizzardFCT(force)
 	-- early-return in OnEvent before any secret compares.
 	snapshotCombatTextFramesOnce()
 	setCombatTextFramesHidden(true)
+	-- Era clients gate OnEvent on SHOW_COMBAT_TEXT, not IsVisible —
+	-- zero the globals for the write window; restoreEraGlobals below
+	-- puts the originals back once the writes are done.
+	suppressAllEraGlobals()
 
     if restoreBlizzardFCTFromBackup() then
 		-- Order matters on secret-value clients: the refresh (and
@@ -1330,6 +1366,7 @@ function Core:RestoreBlizzardFCT(force)
         setCombatTextFramesHidden(false)
         restoreCombatTextAddFns()
         clearBlizzardFCTBackup()
+		fctWatch.inFCTWrite = nil
         return true
     end
 
@@ -1344,6 +1381,7 @@ function Core:RestoreBlizzardFCT(force)
 	setCombatTextFramesHidden(false)
 	restoreCombatTextAddFns()
 	clearBlizzardFCTBackup()
+	fctWatch.inFCTWrite = nil
 	return true
 end
 
@@ -1394,6 +1432,11 @@ function Core:ApplyBlizzardFCTCVars()
     local g = ZSBT.db.profile.general
     if not g.enabled then return end
 
+	fctWatch.inFCTWrite = "apply"
+	fctWatch.lastApplyTrigger = fctWatch._pendingTrigger or "direct"
+	fctWatch._pendingTrigger = nil
+	if GetTime then fctWatch.lastApplyAt = GetTime() end
+
 	if ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.outgoing and ZSBT.db.profile.outgoing.useBlizzardFCTInstead == true then
 		ZSBT.db.profile.outgoing.useBlizzardFCTInstead = false
 	end
@@ -1417,6 +1460,24 @@ function Core:ApplyBlizzardFCTCVars()
 		end
 	end
 
+	snapshotBlizzardFCTCVarsOnce()
+	snapshotCombatTextFramesOnce()
+	snapshotCombatTextAddFnsOnce()
+
+	if g.hideBlizzardFCT == true then
+		-- Drop BOTH display gates BEFORE the first cvar write this
+		-- function makes: every FCT cvar write can fire a synchronous
+		-- Settings callback inside our tainted C++ dispatch that
+		-- re-registers the frame and flushes pending CT_UPDATE into
+		-- OnEvent → AddMessage (secret compares → error). Retail gates
+		-- OnEvent on IsVisible; era-style clients gate on
+		-- SHOW_COMBAT_TEXT/COMBAT_TEXT_SHOW_* globals — both must be
+		-- down first or the flush reaches the compare. Intended state
+		-- is re-armed at the tail before the display refresh.
+		setCombatTextFramesHidden(true)
+		suppressAllEraGlobals()
+	end
+
     -- CRITICAL: Always ensure CombatDamage/CombatHealing are ON.
     -- A previous build wrongly set these to 0, which kills UNIT_COMBAT events.
     trySetCVar("CombatDamage", "1")
@@ -1424,20 +1485,10 @@ function Core:ApplyBlizzardFCTCVars()
 
 	if g.hideBlizzardFCT ~= true then
 		setXPGainChatFilter(false)
+		fctWatch.inFCTWrite = nil
 		self:RestoreBlizzardFCT()
 		return
 	end
-
-	snapshotBlizzardFCTCVarsOnce()
-	snapshotCombatTextFramesOnce()
-	snapshotCombatTextAddFnsOnce()
-
-	-- Hide BEFORE writing cvars: enableFloatingCombatText writes run
-	-- Blizzard's Settings callback inside our tainted C++ dispatch —
-	-- re-registering the frame's events and flushing pending CT_UPDATE.
-	-- Hidden frames early-return in OnEvent before any secret compares.
-	-- Frames that should end visible are re-shown at the tail.
-	setCombatTextFramesHidden(true)
 
 	local hideOutgoing = (g.hideBlizzardFCTOutgoing ~= false)
 	local hideInDmg = (g.hideBlizzardFCTIncomingDamage ~= false)
@@ -1523,11 +1574,15 @@ function Core:ApplyBlizzardFCTCVars()
 	-- Era-style clients drive CombatText display off SHOW_COMBAT_TEXT and
 	-- per-type COMBAT_TEXT_SHOW_* globals that addon SetCVar writes do not
 	-- re-sync — without this, re-hiding mid-session left the frame
-	-- registered with stale show flags until a reload. Write the globals,
-	-- refresh through the client's own display update, then re-suppress
-	-- in case the refresh re-registered the frame.
+	-- registered with stale show flags until a reload. The globals were
+	-- all zeroed up front so the cvar-write window was flush-safe; now
+	-- re-arm the intended state — hidden categories stay "0", shown ones
+	-- restore their originals, and partial hides re-arm the master —
+	-- then refresh through the client's own display update.
 	if hideAll then
 		suppressEraCombatTextGlobal()
+	else
+		restoreEraGlobals({ SHOW_COMBAT_TEXT = true })
 	end
 	setEraGlobalSet(ERA_GLOBAL_INCOMING_DAMAGE, hideInDmg)
 	setEraGlobalSet(ERA_GLOBAL_REACTIVES, hideReact)
@@ -1571,6 +1626,8 @@ function Core:ApplyBlizzardFCTCVars()
 		st.worldTextMinimized = false
 	end
 
+	fctWatch.inFCTWrite = nil
+
     -- Option C: if ZSBT previously suppressed and the CVars still look off,
     -- prompt to restore the user's previous values.
     self:MaybePromptRestoreBlizzardFCT()
@@ -1586,8 +1643,9 @@ local cvarWatchFrame = (ZSBT.Perf and ZSBT.Perf.frame or CreateFrame)("CVAR")
 cvarWatchFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 cvarWatchFrame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 cvarWatchFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
-cvarWatchFrame:SetScript("OnEvent", function()
+cvarWatchFrame:SetScript("OnEvent", function(_, event)
     if Core._enabled then
+		fctWatch._pendingTrigger = event
 		Core:UpdateInstanceState(true)
 		if Core._pendingCVarApply == true then
 			Core._pendingCVarApply = false
@@ -1597,6 +1655,151 @@ cvarWatchFrame:SetScript("OnEvent", function()
 		end
     end
 end)
+
+------------------------------------------------------------------------
+-- CombatText taint watch (diagnostic)
+------------------------------------------------------------------------
+-- Captures context when Blizzard's CombatText path misbehaves while our
+-- suppression is armed: the lowestMessage secret-compare error (via
+-- LUA_ERROR and/or a chained error handler — whichever the client
+-- delivers), the frame resurrecting while it should be dead, and an
+-- apply that fails to leave the frame unregistered. Edge-triggered and
+-- deduped — idle cost is one event check plus a 3s two-call poll.
+-- /zsbt ctwatch dumps the capture ring.
+------------------------------------------------------------------------
+local FCT_WATCH_CAP = 12
+
+local function fctGateSnapshot(reason)
+	local snap = { at = (time and time()) or 0, reason = reason }
+	snap.inWrite = fctWatch.inFCTWrite
+	snap.lastTrigger = fctWatch.lastApplyTrigger
+	if fctWatch.lastApplyAt > 0 and GetTime then
+		snap.applyAge = GetTime() - fctWatch.lastApplyAt
+	end
+	local g = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general
+	snap.hideFCT = g and g.hideBlizzardFCT
+	local f = _G.CombatText
+	if f then
+		local okV, v = pcall(f.IsVisible, f)
+		local okR, r = pcall(f.IsEventRegistered, f, "COMBAT_TEXT_UPDATE")
+		snap.visible = okV and v or "?"
+		snap.regCT = okR and r or "?"
+	else
+		snap.visible, snap.regCT = "noframe", "noframe"
+	end
+	snap.showCT = _G.SHOW_COMBAT_TEXT
+	snap.enableFCT = tryGetCVar("enableFloatingCombatText")
+	snap.combatDmg = tryGetCVar("CombatDamage")
+	return snap
+end
+
+local function fctWatchCapture(reason, detail)
+	local now = GetTime and GetTime() or 0
+	local sig = reason .. "|" .. tostring(detail or ""):sub(1, 60)
+	if sig == fctWatch._lastCapSig and (now - fctWatch._lastCapAt) < 30 then
+		local last = fctWatch.captures[#fctWatch.captures]
+		if last then last.count = (last.count or 1) + 1 end
+		return
+	end
+	fctWatch._lastCapSig, fctWatch._lastCapAt = sig, now
+	local snap = fctGateSnapshot(reason)
+	snap.detail = detail
+	snap.count = 1
+	local cap = fctWatch.captures
+	cap[#cap + 1] = snap
+	while #cap > FCT_WATCH_CAP do table.remove(cap, 1) end
+	if Addon and Addon.Print then
+		Addon:Print(("|cFFFFAA00FCTWATCH %s|r write=%s vis=%s regCT=%s SHOW_CT=%s trig=%s ago=%s%s"):format(
+			reason,
+			tostring(snap.inWrite), tostring(snap.visible), tostring(snap.regCT),
+			tostring(snap.showCT), tostring(snap.lastTrigger),
+			snap.applyAge and ("%.1fs"):format(snap.applyAge) or "?",
+			detail and (" | " .. tostring(detail):gsub("\n.*", "")) or ""))
+	end
+end
+
+-- The error itself: LUA_ERROR where the client fires it, plus a chained
+-- error handler as fallback (same signature dedupe collapses doubles).
+local function fctWatchCheckError(msg)
+	if type(msg) ~= "string" then return end
+	local safe = (ZSBT.IsSafeString and ZSBT.IsSafeString(msg)) and msg or nil
+	if not safe then return end
+	if safe:find("lowestMessage")
+		or (safe:find("CombatText") and (safe:find("secret") or safe:find("tainted"))) then
+		fctWatchCapture("lua_error", safe:gsub("\n.*", ""):sub(1, 200))
+	end
+end
+local fctErrFrame = (ZSBT.Perf and ZSBT.Perf.frame or CreateFrame)("FCTW")
+if fctErrFrame then
+	pcall(fctErrFrame.RegisterEvent, fctErrFrame, "LUA_ERROR")
+	fctErrFrame:SetScript("OnEvent", function(_, _, msg)
+		fctWatchCheckError(msg)
+	end)
+end
+if type(geterrorhandler) == "function" and type(seterrorhandler) == "function" then
+	local prev = geterrorhandler()
+	if type(prev) == "function" and prev ~= fctWatchCheckError then
+		seterrorhandler(function(msg)
+			fctWatchCheckError(msg)
+			return prev(msg)
+		end)
+	end
+end
+
+-- Resurrection watch: while suppression is armed, the frame must stay
+-- dead. A 3s edge-check catches Blizzard (or another addon) bringing it
+-- back outside our write windows — the state that makes tainted
+-- dispatches possible at all.
+if C_Timer and C_Timer.NewTicker then
+	C_Timer.NewTicker(3, function()
+		local g = ZSBT.db and ZSBT.db.profile and ZSBT.db.profile.general
+		if not (g and g.hideBlizzardFCT == true) then
+			fctWatch._lastAlive = nil
+			return
+		end
+		if fctWatch.inFCTWrite then return end
+		local f = _G.CombatText
+		if not f then return end
+		local okR, reg = pcall(f.IsEventRegistered, f, "COMBAT_TEXT_UPDATE")
+		local okV, vis = pcall(f.IsVisible, f)
+		local alive = (okR and reg == true) or (okV and vis == true)
+		if alive and fctWatch._lastAlive ~= true then
+			fctWatchCapture("frame_resurrected",
+				("reg=%s vis=%s while hidden"):format(tostring(reg), tostring(vis)))
+		end
+		fctWatch._lastAlive = alive == true
+	end)
+end
+
+function Core:FCTWatchCommand(arg, printFn)
+	local p = printFn or (Addon and Addon.Print and function(s) Addon:Print(s) end) or print
+	arg = (type(arg) == "string" and arg:lower():match("^%s*(.-)%s*$")) or ""
+	if arg == "clear" then
+		fctWatch.captures = {}
+		p("FCT watch: captures cleared.")
+		return
+	end
+	local snap = fctGateSnapshot("status")
+	p(("FCT watch: hideFCT=%s vis=%s regCT=%s SHOW_CT=%s enableFCT=%s CombatDamage=%s write=%s"):format(
+		tostring(snap.hideFCT), tostring(snap.visible), tostring(snap.regCT),
+		tostring(snap.showCT), tostring(snap.enableFCT), tostring(snap.combatDmg),
+		tostring(snap.inWrite)))
+	local cap = fctWatch.captures
+	if #cap == 0 then
+		p("FCT watch: no captures. /zsbt ctwatch clear to reset.")
+		return
+	end
+	for i, c in ipairs(cap) do
+		local ts = c.at and c.at > 0 and date("%H:%M:%S", c.at) or "?"
+		p(("%d) [%s] %s x%d write=%s vis=%s regCT=%s SHOW_CT=%s trig=%s ago=%s"):format(
+			i, ts, c.reason, c.count or 1,
+			tostring(c.inWrite), tostring(c.visible), tostring(c.regCT),
+			tostring(c.showCT), tostring(c.lastTrigger),
+			c.applyAge and ("%.1fs"):format(c.applyAge) or "?"))
+		if c.detail then p("    " .. tostring(c.detail):sub(1, 220)) end
+	end
+	p("/zsbt ctwatch clear — wipe captures")
+end
 
 function Core:Init()
     if self._initialized then return end

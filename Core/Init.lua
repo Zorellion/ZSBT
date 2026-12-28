@@ -2613,6 +2613,13 @@ function Addon:HandleSlashCommand(input)
     elseif cmd == "ctprobe" then
         self:HandleCTProbeCommand(rest)
         return
+    elseif cmd == "ctwatch" then
+        if ZSBT.Core and ZSBT.Core.FCTWatchCommand then
+            ZSBT.Core:FCTWatchCommand(rest, function(s) self:Print(s) end)
+        else
+            self:Print("FCT watch not loaded.")
+        end
+        return
     elseif cmd == "perf" then
         local perf = ZSBT.Perf
         if not perf then self:Print("perf: harness not loaded") return end
@@ -2848,7 +2855,7 @@ function Addon:HandleSlashCommand(input)
 	end
 
     self:Print(L["|cFF808C9EUnknown command:|r "] .. cmd)
-	self:Print(L["|cFF00CC66Usage:|r /zsbt [minimap | debug [show | <0-5> | <channel> <0-5>] | cddebug [0-5] | reset | version | auratest | restorefct | dumpcvars | ctprobe | ucdrop | auditmax <n>]"])
+	self:Print(L["|cFF00CC66Usage:|r /zsbt [minimap | debug [show | <0-5> | <channel> <0-5>] | cddebug [0-5] | reset | version | auratest | restorefct | dumpcvars | ctprobe | ctwatch | ucdrop | auditmax <n>]"])
 end
 
 ------------------------------------------------------------------------
