@@ -324,6 +324,14 @@ function Spellbook.ParseDesc(desc, spellId)
 			end
 		end
 	end
+	-- "normal damage" is era phrasing for physical (feral tooltips:
+	-- "140% normal damage plus 27") — not a client school name, so the
+	-- global-name loop never catches it. "normal damage taken" is a
+	-- defensive clause, not a wound claim.
+	if d:find("normal damage") and not d:find("normal damage taken") then
+		masks = masks or {}
+		masks[1] = true
+	end
 	local maskList
 	if masks then
 		maskList = {}
@@ -337,6 +345,7 @@ function Spellbook.ParseDesc(desc, spellId)
 	-- heal. Neither = utility (buff/CC/summon) — stays out of the list.
 	local harms = maskList ~= nil
 		or d:find("%d+ damage") ~= nil
+		or d:find("%d+%% damage") ~= nil
 		or d:find("weapon damage") ~= nil
 		or d:find("melee damage") ~= nil
 		or d:find("ranged damage") ~= nil

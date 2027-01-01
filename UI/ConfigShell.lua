@@ -77,7 +77,7 @@ local NAV = {
 	  getArgs = function(a) return a.userGuide end },
 	{ id = "help",      label = L["|cFFFFD100Help and Support|r"], order = 11,
 	  getArgs = function(a) return a.maintenance end },
-	{ id = "donate",    label = L["|cFFFFD100Donate|r"],           order = 12,
+	{ id = "discord",   label = L["|cFF5865F2Discord|r"],          order = 12,
 	  customPage = true },
 }
 
@@ -286,8 +286,8 @@ local function buildShell()
 end
 
 ------------------------------------------------------------------------
--- Donate page: custom content (no AceConfig options). WoW has no addon
--- API for opening external URLs, so the Ko-fi link is shown in a
+-- Discord page: custom content (no AceConfig options). WoW has no addon
+-- API for opening external URLs, so the invite link is shown in a
 -- selectable edit box for copy/paste.
 ------------------------------------------------------------------------
 -- Class page: custom content (no AceConfig options). Shows the active
@@ -1505,13 +1505,20 @@ local function buildClassPage(pf)
 	end
 end
 
-local function buildDonatePage(pf)
+local DISCORD_INVITE = "https://discord.gg/KrvFRjxVfp"
+
+local function buildDiscordPage(pf)
+	local emblem = pf:CreateTexture(nil, "ARTWORK")
+	emblem:SetSize(128, 128)
+	emblem:SetPoint("TOP", pf, "TOP", 0, -16)
+	emblem:SetTexture("Interface\\AddOns\\ZSBT\\Media\\Textures\\ZSBT_CultOfZore.tga")
+
 	local title = shellFont(pf, 18, COL.accent,
-		L["|cFFFFD100Support Zore's Scrolling Battle Text|r"])
-	title:SetPoint("TOP", pf, "TOP", 0, -20)
+		L["|cFF5865F2Join the Cult of Zore|r"])
+	title:SetPoint("TOP", emblem, "BOTTOM", 0, -8)
 
 	local body = shellFont(pf, 13, COL.text,
-		L["Thank you for using ZSBT! Donations are appreciated but never required — they help keep development going.\n\nIf you'd like to support the project, you can donate on Ko-fi:"])
+		L["The Cult of Zore is the official Discord community for all of Zore's addons — ZSBT, zMail, and more.\n\nGet help with setup, share profile strings with other players, report bugs, and help shape what gets built next."])
 	body:SetWidth(480)
 	body:SetJustifyH("CENTER")
 	body:SetPoint("TOP", title, "BOTTOM", 0, -20)
@@ -1519,14 +1526,26 @@ local function buildDonatePage(pf)
 	local eb = CreateFrame("EditBox", nil, pf, "InputBoxTemplate")
 	eb:SetSize(360, 24)
 	eb:SetPoint("TOP", body, "BOTTOM", 0, -24)
-	eb:SetText("https://ko-fi.com/zorellion")
+	eb:SetText(DISCORD_INVITE)
 	eb:SetCursorPosition(0)
+	eb:SetScript("OnEditFocusGained", function(self)
+		self:HighlightText()
+	end)
+
+	local btn = CreateFrame("Button", nil, pf, "UIPanelButtonTemplate")
+	btn:SetSize(160, 24)
+	btn:SetPoint("TOP", eb, "BOTTOM", 0, -16)
+	btn:SetText(L["Copy Invite Link"])
+	btn:SetScript("OnClick", function()
+		eb:SetFocus()
+		eb:HighlightText()
+	end)
 
 	local hint = shellFont(pf, 11, COL.text,
-		L["Click the link above, press Ctrl+A then Ctrl+C, and paste it into your browser."])
+		L["Click the button above, press Ctrl+C, and paste the link into your browser."])
 	hint:SetWidth(480)
 	hint:SetJustifyH("CENTER")
-	hint:SetPoint("TOP", eb, "BOTTOM", 0, -12)
+	hint:SetPoint("TOP", btn, "BOTTOM", 0, -12)
 end
 
 ------------------------------------------------------------------------
@@ -1651,8 +1670,8 @@ function Shell:Open()
 			pf:SetAllPoints(content)
 			pf:Hide()
 			pageFrames[nav.id] = pf
-			if nav.id == "donate" then
-				buildDonatePage(pf)
+			if nav.id == "discord" then
+				buildDiscordPage(pf)
 			elseif nav.id == "class" then
 				buildClassPage(pf)
 			end

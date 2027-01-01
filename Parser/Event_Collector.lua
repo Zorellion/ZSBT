@@ -214,7 +214,9 @@ end
 -- school table covers composite names (Shadowflame 36, Chaos 127) so
 -- warlock/hunter tooltips resolve exactly.
 local SPELL_SCHOOL_WORDS = {
-	physical = 1, holy = 2, fire = 4, nature = 8,
+	-- "normal damage" is era phrasing for physical (feral tooltips:
+	-- "dealing 100% normal damage plus 42") — not a client school name.
+	physical = 1, normal = 1, holy = 2, fire = 4, nature = 8,
 	frost = 16, shadow = 32, arcane = 64,
 	holystrike = 3, flamestrike = 5, stormstrike = 9,
 	froststrike = 17, shadowstrike = 33, spellstrike = 65,
@@ -243,7 +245,7 @@ local function SpellFacts(spellId)
 			local lower = text:lower()
 			local school, multi, harms = nil, false, false
 			if not (lower:find("^heals") or lower:find("heals %d") or lower:find("restores %d") or lower:find("converts %d+ health")) then
-				if lower:find("%d+ damage") then harms = true end
+				if lower:find("%d+ damage") or lower:find("%d+%% damage") then harms = true end
 				for word in lower:gmatch("(%a+) damage") do
 					local s = SPELL_SCHOOL_WORDS[word]
 					if s then

@@ -1087,7 +1087,6 @@ L["Unstoppable!"] = "势不可挡！"
 
 L["|cFFFFD100Midnight 12.0 note:|r Multi-charge spells (charges) may not be reliably trackable because charge/recharge data can be hidden (\"secret\"). Cooldown ready notifications for charge spells may be delayed or unavailable."] = "|cFFFFD100午夜 12.0 说明：|r 多充能法术可能无法被可靠跟踪，因为充能/重充数据可能处于隐藏状态。充能法术的冷却就绪通知可能延迟或不可用。"
 L["AlertsPageIntro"] = "|cFFEBF0F5Get notified about important combat moments, even when they're off-screen.|r\n\n|cFFFFD100Notifications|r  |cFF808C9E— chat alerts for interrupts, dispels, buffs, and resource gains|r\n|cFFFFD100Triggers|r  |cFF808C9E— custom alerts you design yourself|r\n|cFFFFD100Cooldowns|r  |cFF808C9E— alerts when your spells or enemy spells come off cooldown|r"
-L["Click the link above, press Ctrl+A then Ctrl+C, and paste it into your browser."] = "Click the link above, press Ctrl+A then Ctrl+C, and paste it into your browser."
 L["CombatTextPageIntro"] = "|cFFEBF0F5Choose what combat text appears and how it looks. Each group below covers one category.|r\n\n|cFFFFD100Incoming Damage / Healing|r  |cFF808C9E— damage and healing you receive|r\n|cFFFFD100Outgoing Damage / Healing|r  |cFF808C9E— damage and healing you deal|r\n|cFFFFD100Pet groups|r  |cFF808C9E— damage and healing done by or to your pet|r\n|cFFFFD100Spam Control|r  |cFF808C9E— merges repeated numbers and lets you hide specific spells|r"
 L["CritsPageIntro"] = "|cFFEBF0F5Critical hits can look different from normal hits. Each group below customizes crits for one direction.|r\n\n|cFFFFD100Incoming Crit Damage / Heals|r  |cFF808C9E— crits you receive|r\n|cFFFFD100Outgoing Crit Damage / Heals|r  |cFF808C9E— crits you deal|r\n\n|cFF808C9EThe master crit font and animation are under General > Master Font.|r"
 L["GeneralPageIntro"] = "|cFFEBF0F5ZSBT shows combat numbers scrolling on your screen. Pick a section on the left to change how it looks and behaves.|r\n\n|cFFFFD100System|r  |cFF808C9E— turn ZSBT on or off, hide Blizzard's built-in combat text, quick actions|r\n|cFFFFD100Master Font|r  |cFF808C9E— the default font for all combat text, plus critical hit styling|r\n|cFFFFD100Numbers|r  |cFF808C9E— how damage and healing numbers are formatted|r\n|cFFFFD100Media|r  |cFF808C9E— sounds and custom images for combat events|r"
@@ -1098,8 +1097,6 @@ L["Merge Critical Hits"] = "Merge Critical Hits"
 L["Miss Color"] = true
 L["Never display this type of miss or avoid."] = true
 L["Outgoing Misses"] = true
-L["Thank you for using ZSBT! Donations are appreciated but never required — they help keep development going.\n\nIf you'd like to support the project, you can donate on Ko-fi:"] = "Thank you for using ZSBT! Donations are appreciated but never required — they help keep development going.\n\nIf you'd like to support the project, you can donate on Ko-fi:"
 L["Which scroll area displays misses and avoids."] = true
 L["|cFFFFD100Crits|r"] =  "|cFFFFD100|r"
 L["|cFFFFD100Resources|r"] =  "|cFFFFD100|r"
-L["|cFFFFD100Support Zore's Scrolling Battle Text|r"] = "|cFFFFD100Support Zore's Scrolling Battle Text|r"
